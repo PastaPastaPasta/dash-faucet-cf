@@ -57,6 +57,7 @@
         let pendingRequest = null;
         let lastStatusSuccess;
         let invitationExpiryTimer = null;
+        let invitationsPaused = false;
         /** From /api/status: `{ turnstileAbove, publicMax, signedInMax }` in DASH. */
         let amountLimits = null;
         let defaultAmount = 1;
@@ -494,6 +495,19 @@
             select.value = String(Math.min(previous, limit));
         }
 
+        function setInvitationsPaused(paused) {
+            invitationsPaused = paused;
+            $("invitationPausedNotice").hidden = !paused;
+            $("invitationAvailability").hidden = paused;
+            const btn = $("invitationBtn");
+            btn.hidden = paused;
+            if (!btn.hasAttribute("aria-busy")) btn.disabled = paused;
+            if (paused) {
+                $("invitationCountRow").hidden = true;
+                $("invitationErrorBox").classList.remove("visible");
+            }
+        }
+
         async function requestInvitation() {
             const card = $("invitationCard");
             const btn = $("invitationBtn");
@@ -517,6 +531,10 @@
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) {
+                    if ((data.code || data.detail?.code) === "invitations_unfunded") {
+                        setInvitationsPaused(true);
+                        return;
+                    }
                     let message = data.error || data.detail?.error || "Invitation request failed";
                     const retryAfter = data.retryAfter ?? data.detail?.retryAfter;
                     if (response.status === 429 && retryAfter) {
@@ -555,7 +573,7 @@
             } finally {
                 clearTurnstile("invitation");
                 btn.removeAttribute("aria-busy");
-                btn.disabled = false;
+                btn.disabled = invitationsPaused;
                 btnText.textContent = "Get invitation";
             }
         }
@@ -795,6 +813,7 @@
             const available = Number(inventory.available) || 0;
             const preparing = Number(inventory.preparing) || 0;
             if (data.invitationError) return "Invitation treasury unavailable";
+            if (data.invitationsUnfunded) return "Invitations paused · pool below one invitation's cost";
             if (available > 0) return `${available.toLocaleString()} invitation${available === 1 ? "" : "s"} ready now`;
             if (preparing > 0) return `${preparing.toLocaleString()} invitation${preparing === 1 ? "" : "s"} preparing`;
             return Number(data.invitationBalance) > 0 ? "Inventory is refilling" : "Inventory empty · funding required";
@@ -1078,6 +1097,7 @@
                     $("invitationIssued").textContent = issued.toLocaleString();
 
                     $("invitationAvailability").textContent = invitationAvailability(data);
+                    setInvitationsPaused(data.invitationsUnfunded === true);
 
 
                 } else if (invitationPage) {

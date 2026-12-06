@@ -315,8 +315,21 @@ export type InvitationIssueResult =
     }
   | { ok: false; code: "rate_limited"; retryAfter: number }
   | { ok: false; code: "unavailable" }
+  | { ok: false; code: "unfunded" }
   | { ok: false; code: "platform_unavailable" }
   | { ok: false; code: "error"; detail: string };
+
+/**
+ * Nothing to hand out and nothing to mint with: no voucher is ready and the
+ * spendable balance cannot lock even one more.
+ */
+export function invitationsUnfunded(
+  available: number,
+  balanceSats: number,
+  costSats: number,
+): boolean {
+  return available === 0 && balanceSats < costSats;
+}
 
 export interface InvitationMaintenanceResult {
   action: "disabled" | "none" | "updated" | "minted" | "blocked";
@@ -1625,6 +1638,18 @@ export class Treasury extends DurableObject<Env> {
         }
       }
       if (retryAfter > 0) return { ok: false, code: "rate_limited", retryAfter };
+    }
+
+    if (this.invitationCounts().available === 0) {
+      try {
+        const view = await this.spendableUtxos(await this.key(), now);
+        const balance = view.utxos.reduce((acc, u) => acc + u.satoshis, 0);
+        if (invitationsUnfunded(0, balance, cfg.amountSats)) {
+          return { ok: false, code: "unfunded" };
+        }
+      } catch (err) {
+        console.error(`treasury: invitation balance check failed: ${describeError(err)}`);
+      }
     }
 
     // Retire any voucher an old holder claimed after it was recycled. The
