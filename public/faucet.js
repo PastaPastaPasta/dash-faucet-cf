@@ -58,6 +58,7 @@
         let lastStatusSuccess;
         let invitationExpiryTimer = null;
         let invitationsPaused = false;
+        let invitationPauseTimer = null;
         /** From /api/status: `{ turnstileAbove, publicMax, signedInMax }` in DASH. */
         let amountLimits = null;
         let defaultAmount = 1;
@@ -505,6 +506,10 @@
             if (paused) {
                 $("invitationCountRow").hidden = true;
                 $("invitationErrorBox").classList.remove("visible");
+                invitationPauseTimer ??= setInterval(() => { void loadStatus(); }, 60000);
+            } else {
+                clearInterval(invitationPauseTimer);
+                invitationPauseTimer = null;
             }
         }
 
@@ -1097,7 +1102,7 @@
                     $("invitationIssued").textContent = issued.toLocaleString();
 
                     $("invitationAvailability").textContent = invitationAvailability(data);
-                    setInvitationsPaused(data.invitationsUnfunded === true);
+                    if (typeof data.invitationsUnfunded === "boolean") setInvitationsPaused(data.invitationsUnfunded);
 
 
                 } else if (invitationPage) {
