@@ -55,6 +55,7 @@ import {
   buildPayout,
   buildSplit,
   buildInvitationAssetLock,
+  invitationMintCostSats,
   selectMergeInputs,
 } from "./tx";
 
@@ -315,8 +316,25 @@ export type InvitationIssueResult =
     }
   | { ok: false; code: "rate_limited"; retryAfter: number }
   | { ok: false; code: "unavailable" }
+  | { ok: false; code: "unfunded" }
   | { ok: false; code: "platform_unavailable" }
   | { ok: false; code: "error"; detail: string };
+
+/**
+ * Nothing to hand out, nothing on its way, and nothing to mint with: no voucher
+ * is ready or awaiting its ChainLock, and the spendable balance cannot lock
+ * one more.
+ */
+export function invitationsUnfunded(
+  counts: { available: number; preparing: number },
+  balanceSats: number,
+  amountSats: number,
+): boolean {
+  return (
+    counts.available + counts.preparing === 0 &&
+    balanceSats < invitationMintCostSats(amountSats)
+  );
+}
 
 export interface InvitationMaintenanceResult {
   action: "disabled" | "none" | "updated" | "minted" | "blocked";
@@ -1625,6 +1643,19 @@ export class Treasury extends DurableObject<Env> {
         }
       }
       if (retryAfter > 0) return { ok: false, code: "rate_limited", retryAfter };
+    }
+
+    const stock = this.invitationCounts();
+    if (stock.available + stock.preparing === 0) {
+      try {
+        const view = await this.spendableUtxos(await this.key(), now);
+        const balance = view.utxos.reduce((acc, u) => acc + u.satoshis, 0);
+        if (invitationsUnfunded(stock, balance, cfg.amountSats)) {
+          return { ok: false, code: "unfunded" };
+        }
+      } catch (err) {
+        console.error(`treasury: invitation balance check failed: ${describeError(err)}`);
+      }
     }
 
     // Retire any voucher an old holder claimed after it was recycled. The

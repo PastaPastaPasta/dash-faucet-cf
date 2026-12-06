@@ -193,6 +193,41 @@ describe("invitation inventory", () => {
     expect(empty.body.error).toContain("refilling");
   });
 
+  it("pauses issuance once nothing is ready and the pool cannot fund one more", async () => {
+    // 0.1 DASH mints the three-voucher target and leaves under 0.03 behind.
+    chain.coins = [{ txid: "e".repeat(64), vout: 0, satoshis: 10_000_000 }];
+    const status = async () =>
+      (await (await SELF.fetch("https://faucet.test/api/status")).json()) as Record<string, any>;
+
+    // Vouchers awaiting their ChainLock are paid for: refilling, not paused.
+    expect((await invitationTreasury().maintainInvitations()).action).toBe("minted");
+    expect((await status()).invitationsUnfunded).toBe(false);
+    const preparing = await postInvitation("203.0.113.10");
+    expect(preparing.response.status).toBe(503);
+    expect(preparing.body.error).toContain("refilling");
+
+    expect((await invitationTreasury().maintainInvitations()).action).toBe("updated");
+    const stocked = await status();
+    expect(stocked.invitationBalanceSats).toBeLessThan(3_000_000);
+    expect(stocked.invitationsUnfunded).toBe(false);
+
+    // Ready vouchers are already paid for, so a low balance does not block them.
+    const batch = await postInvitation("203.0.113.10", undefined, 3);
+    expect(batch.response.status).toBe(200);
+    expect(batch.body.count).toBe(3);
+
+    expect((await status()).invitationsUnfunded).toBe(true);
+    const refused = await postInvitation("203.0.113.10", undefined, 1);
+    expect(refused.response.status).toBe(503);
+    expect(refused.body.code).toBe("invitations_unfunded");
+    expect(refused.body.error).toContain("paused");
+    expect((await invitationTreasury().snapshot()).invitations).toEqual({
+      available: 0,
+      preparing: 0,
+      issued: 3,
+    });
+  });
+
   it("returns a short batch rather than nothing when inventory runs low", async () => {
     await prepareInvitation();
     expect((await postInvitation("203.0.113.10", undefined, 2)).response.status).toBe(200);

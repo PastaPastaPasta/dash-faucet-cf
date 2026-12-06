@@ -232,6 +232,12 @@ export function assetLockPayload(
   return `0101${uint64LeHex(satoshis)}19${p2pkh}`;
 }
 
+/** Smallest balance that can mint one voucher: its credit plus a one-input fee. */
+export function invitationMintCostSats(satoshis: number): number {
+  const payloadBytes = assetLockPayload(DUMMY_PKH, satoshis).length / 2;
+  return satoshis + feeCeiling(1, 2, payloadBytes);
+}
+
 /**
  * Build a v3/type-8 asset lock with an exact voucher credit output and normal
  * P2PKH change back to the faucet.

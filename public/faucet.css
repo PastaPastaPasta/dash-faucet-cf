@@ -44,6 +44,7 @@ summary { font-weight: 620; cursor: pointer; }
 .hard-cap p { color: var(--dh-ink-2); margin-top: 8px; }
 .hard-cap-holder { margin-top: 12px; }
 cap-widget { --cap-background: var(--dh-surface); --cap-color: var(--dh-ink); --cap-border-color: var(--dh-line-2); --cap-border-radius: 6px; }
+.notice-neutral { --dh-tone: var(--dh-line-2); --dh-tone-soft: var(--dh-surface); margin-bottom: 12px; }
 .expiry,.availability-line { color: var(--dh-ink-2); font-size: 14px; margin-top: 12px; }
 .expiry.expired { color: var(--dh-bad); }
 .invitation-qr { display: flex; align-items: center; flex-direction: column; gap: 8px; margin: 16px auto; }

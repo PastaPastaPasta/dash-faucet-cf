@@ -32,7 +32,11 @@ import {
 import { checkCsrf, readSession } from "./auth";
 import { invitationTreasury, treasury } from "./durable";
 import { handlePortal } from "./portal";
-import { type InvitationIssueResult, type PayoutResult } from "./treasury";
+import {
+  invitationsUnfunded,
+  type InvitationIssueResult,
+  type PayoutResult,
+} from "./treasury";
 
 // Only the Durable Object class may be re-exported here: workerd validates the
 // entry module's named exports and rejects anything that is not a handler or a
@@ -150,6 +154,11 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
             invitationDepositAddress: invitationSnap.address,
             invitationBalance: toDash(invitationSnap.balanceSats),
             invitationBalanceSats: invitationSnap.balanceSats,
+            invitationsUnfunded: invitationsUnfunded(
+              invitationSnap.invitations,
+              invitationSnap.balanceSats,
+              cfg.invitations.amountSats,
+            ),
           }
         : {}),
       ...(invitationError ? { invitationError } : {}),
@@ -510,6 +519,9 @@ async function handleKeyFaucet(
   return payoutSuccess(result, recipient.address, cfg);
 }
 
+const INVITATIONS_PAUSED =
+  "Invitations are paused: none are ready or preparing, and the invitation pool holds less than one invitation's cost";
+
 type InvitationFailure = Extract<InvitationIssueResult, { ok: false }>;
 
 function invitationFailure(result: InvitationFailure): Response {
@@ -523,6 +535,8 @@ function invitationFailure(result: InvitationFailure): Response {
       );
     case "unavailable":
       return errorJson(503, "Invitation inventory is refilling — please try again soon");
+    case "unfunded":
+      return errorJson(503, INVITATIONS_PAUSED, { code: "invitations_unfunded" });
     case "platform_unavailable":
       return errorJson(503, "Platform availability check is temporarily unavailable");
     case "error":
