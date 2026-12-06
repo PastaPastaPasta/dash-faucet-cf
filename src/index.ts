@@ -155,7 +155,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
             invitationBalance: toDash(invitationSnap.balanceSats),
             invitationBalanceSats: invitationSnap.balanceSats,
             invitationsUnfunded: invitationsUnfunded(
-              invitationSnap.invitations.available,
+              invitationSnap.invitations,
               invitationSnap.balanceSats,
               cfg.invitations.amountSats,
             ),
@@ -520,7 +520,7 @@ async function handleKeyFaucet(
 }
 
 const INVITATIONS_PAUSED =
-  "Invitations are paused: none are ready and the invitation pool holds less than one invitation's cost";
+  "Invitations are paused: none are ready or preparing, and the invitation pool holds less than one invitation's cost";
 
 type InvitationFailure = Extract<InvitationIssueResult, { ok: false }>;
 

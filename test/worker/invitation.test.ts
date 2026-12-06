@@ -196,10 +196,17 @@ describe("invitation inventory", () => {
   it("pauses issuance once nothing is ready and the pool cannot fund one more", async () => {
     // 0.1 DASH mints the three-voucher target and leaves under 0.03 behind.
     chain.coins = [{ txid: "e".repeat(64), vout: 0, satoshis: 10_000_000 }];
-    await prepareInvitation();
-
     const status = async () =>
       (await (await SELF.fetch("https://faucet.test/api/status")).json()) as Record<string, any>;
+
+    // Vouchers awaiting their ChainLock are paid for: refilling, not paused.
+    expect((await invitationTreasury().maintainInvitations()).action).toBe("minted");
+    expect((await status()).invitationsUnfunded).toBe(false);
+    const preparing = await postInvitation("203.0.113.10");
+    expect(preparing.response.status).toBe(503);
+    expect(preparing.body.error).toContain("refilling");
+
+    expect((await invitationTreasury().maintainInvitations()).action).toBe("updated");
     const stocked = await status();
     expect(stocked.invitationBalanceSats).toBeLessThan(3_000_000);
     expect(stocked.invitationsUnfunded).toBe(false);

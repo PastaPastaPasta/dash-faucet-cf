@@ -55,6 +55,7 @@ import {
   buildPayout,
   buildSplit,
   buildInvitationAssetLock,
+  invitationMintCostSats,
   selectMergeInputs,
 } from "./tx";
 
@@ -320,15 +321,19 @@ export type InvitationIssueResult =
   | { ok: false; code: "error"; detail: string };
 
 /**
- * Nothing to hand out and nothing to mint with: no voucher is ready and the
- * spendable balance cannot lock even one more.
+ * Nothing to hand out, nothing on its way, and nothing to mint with: no voucher
+ * is ready or awaiting its ChainLock, and the spendable balance cannot lock
+ * one more.
  */
 export function invitationsUnfunded(
-  available: number,
+  counts: { available: number; preparing: number },
   balanceSats: number,
-  costSats: number,
+  amountSats: number,
 ): boolean {
-  return available === 0 && balanceSats < costSats;
+  return (
+    counts.available + counts.preparing === 0 &&
+    balanceSats < invitationMintCostSats(amountSats)
+  );
 }
 
 export interface InvitationMaintenanceResult {
@@ -1640,11 +1645,12 @@ export class Treasury extends DurableObject<Env> {
       if (retryAfter > 0) return { ok: false, code: "rate_limited", retryAfter };
     }
 
-    if (this.invitationCounts().available === 0) {
+    const stock = this.invitationCounts();
+    if (stock.available + stock.preparing === 0) {
       try {
         const view = await this.spendableUtxos(await this.key(), now);
         const balance = view.utxos.reduce((acc, u) => acc + u.satoshis, 0);
-        if (invitationsUnfunded(0, balance, cfg.amountSats)) {
+        if (invitationsUnfunded(stock, balance, cfg.amountSats)) {
           return { ok: false, code: "unfunded" };
         }
       } catch (err) {

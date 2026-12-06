@@ -427,8 +427,9 @@ available and `count` < `requested`; a batch is `503` only when nothing is
 ready. The top-level `invitation`/`txid`/`expiresAt` fields describe the first
 entry and exist for clients written against the single-voucher response.
 
-When no voucher is ready and the invitation pool's spendable balance is below
-one invitation's amount, nothing can be handed out or minted, so the request is
+When no voucher is ready or awaiting its ChainLock and the invitation pool's
+spendable balance is below one invitation's amount plus its mint fee, nothing
+can be handed out or minted, so the request is
 refused with `503` and `code: "invitations_unfunded"`. `/api/status` reports the
 same condition as `invitationsUnfunded`, and the page replaces the button with
 a notice. Ready vouchers are already paid for, so a low balance alone does not
