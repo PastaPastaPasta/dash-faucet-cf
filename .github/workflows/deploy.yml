@@ -96,16 +96,20 @@ jobs:
       - name: Verify public faucets
         if: steps.revision.outputs.current == 'true'
         run: |
+          status_file="$RUNNER_TEMP/status.json"
           for host in faucet.dashhq.org faucet.thepasta.org; do
-            curl --fail --silent --show-error --max-time 20 \
-              --retry 4 --retry-all-errors --retry-delay 5 "https://$host/api/status" |
-              node --input-type=module -e '
-                let body = "";
-                for await (const chunk of process.stdin) body += chunk;
-                const status = JSON.parse(body);
+            # No --fail: low_balance is a 503 that still means "deployed and
+            # answering". A file, not a pipe, so a retry replaces the body
+            # instead of appending to it.
+            curl --silent --show-error --max-time 20 \
+              --retry 4 --retry-all-errors --retry-delay 5 \
+              -o "$status_file" "https://$host/api/status"
+            node --input-type=module -e '
+                import fs from "node:fs";
+                const status = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
                 if (status.network !== "testnet" || !["ok", "low_balance"].includes(status.status)) {
                   throw new Error("Faucet status check failed");
                 }
                 console.log("Testnet faucet is responding");
-              '
+              ' "$status_file"
           done

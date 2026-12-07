@@ -72,10 +72,6 @@ const LABEL_RULE = "label must be a non-empty string of at most 100 characters";
 const EXPIRY_RULE = "expiresAt must be a future time in epoch milliseconds, or null";
 const MAX_REDEMPTIONS_RULE = `maxRedemptions must be an integer from 1 to ${MAX_REDEMPTIONS}`;
 
-function amountRule(cfg: FaucetConfig): string {
-  return `amount must be a number of DASH from 0.001 to ${toDash(cfg.apiKeys.maxPerRequestSats)}`;
-}
-
 function isIntInRange(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= min && value <= max;
 }
@@ -329,9 +325,18 @@ function parseMaxRedemptions(value: unknown): number | undefined {
   return isIntInRange(value, 1, MAX_REDEMPTIONS) ? value : undefined;
 }
 
+/** A code worth more than the codes' daily slice could never be redeemed. */
+function codeMaxSats(cfg: FaucetConfig): number {
+  return Math.min(cfg.apiKeys.maxPerRequestSats, cfg.codeDailyBudgetSats);
+}
+
 function codeAmount(value: unknown, cfg: FaucetConfig): number | undefined {
   const sats = parseAmountSats(value);
-  return sats !== undefined && sats <= cfg.apiKeys.maxPerRequestSats ? sats : undefined;
+  return sats !== undefined && sats <= codeMaxSats(cfg) ? sats : undefined;
+}
+
+function codeAmountRule(cfg: FaucetConfig): string {
+  return `amount must be a number of DASH from 0.001 to ${toDash(codeMaxSats(cfg))}, the most codes may pay in a day`;
 }
 
 /**
@@ -363,7 +368,7 @@ async function handleAdminCodes(
     const name = parseLabel(body.label);
     if (!name) return errorJson(400, LABEL_RULE);
     const amountSats = codeAmount(body.amount, cfg);
-    if (amountSats === undefined) return errorJson(400, amountRule(cfg));
+    if (amountSats === undefined) return errorJson(400, codeAmountRule(cfg));
     const expiresAt = body.expiresAt === undefined ? null : parseExpiry(body.expiresAt, now);
     if (expiresAt === undefined) return errorJson(400, EXPIRY_RULE);
 
@@ -416,7 +421,7 @@ async function handleAdminCodes(
     }
     if (body.amount !== undefined) {
       patch.amountSats = codeAmount(body.amount, cfg);
-      if (patch.amountSats === undefined) return errorJson(400, amountRule(cfg));
+      if (patch.amountSats === undefined) return errorJson(400, codeAmountRule(cfg));
     }
     if (body.maxRedemptions !== undefined) {
       patch.maxRedemptions = parseMaxRedemptions(body.maxRedemptions);

@@ -48,6 +48,8 @@ export interface Env {
   RATE_LIMIT_PER_HOUR: string;
   DAILY_BUDGET_SATS: string;
   MIN_BALANCE_SATS: string;
+  CODE_DAILY_BUDGET_SATS?: string;
+  RUNWAY_WARN_DAYS?: string;
   POOL_MIN: string;
   POOL_TARGET: string;
   POOL_UTXO_SATS: string;
@@ -158,6 +160,10 @@ export interface FaucetConfig {
    */
   rateLimits: Record<ProofTier, number>;
   dailyBudgetSats: number;
+  /** Most of `dailyBudgetSats` code redemptions may take in one UTC day. */
+  codeDailyBudgetSats: number;
+  /** `/api/status` warns once the 7-day spend rate leaves fewer days than this. */
+  runwayWarnDays: number;
   /**
    * What a captcha-path caller may ask for. Anything above `publicMaxSats`
    * needs a code or a signed-in session; anything above `turnstileAboveSats`
@@ -553,6 +559,11 @@ export function resolveConfig(env: Env): FaucetConfig {
       hard: int("RATE_LIMIT_HARD_PER_HOUR", env.RATE_LIMIT_HARD_PER_HOUR, 25),
     },
     dailyBudgetSats,
+    codeDailyBudgetSats: Math.min(
+      dailyBudgetSats,
+      int("CODE_DAILY_BUDGET_SATS", env.CODE_DAILY_BUDGET_SATS, dailyBudgetSats),
+    ),
+    runwayWarnDays: int("RUNWAY_WARN_DAYS", env.RUNWAY_WARN_DAYS, 7),
     minBalanceSats: int("MIN_BALANCE_SATS", env.MIN_BALANCE_SATS, 0),
     poolMin: int("POOL_MIN", env.POOL_MIN, 8),
     poolTarget: int("POOL_TARGET", env.POOL_TARGET, 20),

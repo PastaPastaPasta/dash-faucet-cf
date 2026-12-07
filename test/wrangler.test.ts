@@ -1,5 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { resolveConfig, type Env } from "../src/config";
+import { FAUCET } from "./fixtures";
 
 function stripJsonc(text: string): string {
   let out = "";
@@ -26,6 +28,27 @@ function stripJsonc(text: string): string {
 const config = JSON.parse(stripJsonc(readFileSync(new URL("../wrangler.jsonc", import.meta.url), "utf8")));
 
 describe("wrangler.jsonc", () => {
+  it("resolves the deployed testnet vars, so a bad limit fails here and not in production", () => {
+    const cfg = resolveConfig({
+      ...config.env.testnet.vars,
+      FAUCET_WIF: FAUCET.testnet.wif,
+      CAP_SECRET: "test",
+      INVITATION_SECRET: "test",
+      INVITATION_FAUCET_WIF: "XBHddvWWiMu3nZhhpTXBQWJMmdz5JNKJD85b9fgKAckCoSri4D8g",
+    } as Env);
+    const tdash = (n: number) => n * 100_000_000;
+    expect(cfg.dailyBudgetSats).toBe(tdash(500));
+    expect(cfg.codeDailyBudgetSats).toBe(tdash(250));
+    expect(cfg.amounts).toEqual({
+      turnstileAboveSats: tdash(2),
+      publicMaxSats: tdash(25),
+      ipDailySats: tdash(25),
+      largeDailySats: tdash(200),
+    });
+    expect(cfg.runwayWarnDays).toBe(7);
+  });
+
+
   it("sends / to the Worker first on testnet, so /?network=mainnet can redirect", () => {
     expect(config.env.testnet.assets.run_worker_first).toEqual(
       expect.arrayContaining(["/", "/keys", "/keys.html", "/admin", "/admin.html"]),

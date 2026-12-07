@@ -20,4 +20,17 @@ describe('reserve coverage at the reported daily payout budget', () => {
   it('names the threshold and network currency without rounding a low balance up', () => {
     expect(reserveCoverage(0.00000002, 3, 'tDASH')).toEqual({ state: 'warn', label: 'Under a day of payouts · 0.00000003 tDASH/day' });
   });
+
+  it('prefers the measured runway, warning below the configured days', () => {
+    expect(reserveCoverage(5000, 50_000_000_000, 'tDASH', { days: 38.4, warnDays: 7 })).toEqual({
+      state: 'good', label: "About 38.4 days left at the past week's rate",
+    });
+    expect(reserveCoverage(800, 50_000_000_000, 'tDASH', { days: 6.2, warnDays: 7 }).state).toBe('warn');
+    // Plenty of days at a slow rate, but not a full day at the budget.
+    expect(reserveCoverage(100, 50_000_000_000, 'tDASH', { days: 30, warnDays: 7 }).state).toBe('warn');
+  });
+
+  it('falls back to the budget when there is no runway yet', () => {
+    expect(reserveCoverage(1, 100_000_000, 'tDASH', { days: undefined, warnDays: 7 }).label).toBe('Covers a day of payouts · 1 tDASH/day');
+  });
 });

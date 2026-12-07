@@ -21,6 +21,7 @@ async function resetTreasury(): Promise<void> {
         "pending",
         "budget",
         "used_cap",
+        "outflow_log", "outflow_start",
         "invitation_hits",
         "invitation_inventory",
       ]) {

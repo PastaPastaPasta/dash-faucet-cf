@@ -83,7 +83,7 @@ async function resetStore(): Promise<void> {
   const stub = env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID));
   await runInDurableObject(stub, (_instance, state) => {
     for (const table of [
-      "claims", "ip_hits", "spent", "pending", "budget", "used_cap",
+      "claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log", "outflow_start",
       "api_keys", "key_payouts", "users", "codes", "code_redemptions", "user_payouts",
     ]) {
       state.storage.sql.exec(`DELETE FROM ${table}`);
@@ -511,14 +511,14 @@ describe("admin", () => {
   it("creates, edits and disables codes; codes pay through the captcha path", async () => {
     const admin = await adminCookie();
     const event = await call(admin, "POST", "/api/admin/codes", {
-      kind: "event", code: "dashcon-24", label: "DashCon", amount: 25, maxRedemptions: 2,
+      kind: "event", code: "dashcon-24", label: "DashCon", amount: 0.15, maxRedemptions: 2,
     });
     expect(event.status).toBe(201);
     const code = event.body.codes[0];
-    expect(code).toMatchObject({ code: "DASHCON-24", amountSats: 25 * 100_000_000, maxRedemptions: 2 });
+    expect(code).toMatchObject({ code: "DASHCON-24", amountSats: 15_000_000, maxRedemptions: 2 });
 
     expect((await call(admin, "POST", "/api/admin/codes", {
-      kind: "event", code: "DASHCON24", label: "dup", amount: 1, maxRedemptions: 1,
+      kind: "event", code: "DASHCON24", label: "dup", amount: 0.1, maxRedemptions: 1,
     })).status).toBe(409);
 
     const redeem = (code: string, address: string, ip: string) =>
@@ -533,7 +533,7 @@ describe("admin", () => {
 
     const first = await redeem("dashcon 24", RECIPIENT.testnet.address, "203.0.113.80");
     expect(first.status).toBe(200);
-    expect(await first.json()).toMatchObject({ amount: 25, code: "DashCon" });
+    expect(await first.json()).toMatchObject({ amount: 0.15, code: "DashCon" });
 
     // The same address again is refused, even from another network.
     const again = await redeem("DASHCON-24", RECIPIENT.testnet.address, "203.0.113.81");
@@ -544,10 +544,10 @@ describe("admin", () => {
     expect(detail.body.redemptions).toHaveLength(1);
 
     // Disabled: refused, with the same answer as an unknown code.
-    const disabled = await call(admin, "PATCH", `/api/admin/codes/${code.id}`, { disabled: true, amount: 30 });
+    const disabled = await call(admin, "PATCH", `/api/admin/codes/${code.id}`, { disabled: true, amount: 0.1 });
     expect(disabled.body.code).toMatchObject({
       disabled: true,
-      amountSats: 30 * 100_000_000,
+      amountSats: 10_000_000,
       createdBy: "google:admin@dash.org",
       updatedBy: "google:admin@dash.org",
     });
@@ -559,7 +559,7 @@ describe("admin", () => {
     await call(admin, "PATCH", `/api/admin/codes/${code.id}`, { disabled: false });
     const nat = await redeem("DASHCON-24", second, "203.0.113.80");
     expect(nat.status).toBe(200);
-    expect(((await nat.json()) as any).amount).toBe(30);
+    expect(((await nat.json()) as any).amount).toBe(0.1);
 
     // The cap of 2 is reached; raising it lets the next person in.
     expect((await redeem("DASHCON-24", third, "203.0.113.84")).status).toBe(400);
@@ -567,10 +567,10 @@ describe("admin", () => {
     expect((await redeem("DASHCON-24", third, "203.0.113.84")).status).toBe(200);
   });
 
-  it("treats a code's amount as a ceiling, above the public maximum", async () => {
+  it("treats a code's amount as a ceiling, above the public maximum, within the daily budget", async () => {
     const admin = await adminCookie();
     await call(admin, "POST", "/api/admin/codes", {
-      kind: "event", code: "MASTERNODE", label: "MN operators", amount: 1000, maxRedemptions: 10,
+      kind: "event", code: "OPERATORS", label: "MN operators", amount: 0.44, maxRedemptions: 10,
     });
     const redeem = async (n: number, extra: Record<string, unknown>) => {
       const res = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
@@ -578,28 +578,140 @@ describe("admin", () => {
         headers: { "content-type": "application/json", "CF-Connecting-IP": `203.0.113.${90 + n}` },
         body: JSON.stringify({
           address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(40 + n), { version: "testnet" }),
-          code: "masternode",
+          code: "operators",
           ...extra,
         }),
       });
       return { status: res.status, body: (await res.json()) as Record<string, any> };
     };
 
-    // Far above PUBLIC_MAX_SATS (0.4), and less than the code allows.
-    const some = await redeem(1, { turnstileToken: "ok", amount: 250 });
-    expect(some.status).toBe(200);
-    expect(some.body.amount).toBe(250);
-    const full = await redeem(2, { turnstileToken: "ok" });
-    expect(full.body.amount).toBe(1000);
-
-    const over = await redeem(3, { turnstileToken: "ok", amount: 1001 });
+    const over = await redeem(3, { turnstileToken: "ok", amount: 0.45 });
     expect(over.status).toBe(400);
-    expect(over.body.error).toMatch(/at most 1000/);
+    expect(over.body.error).toMatch(/at most 0.44/);
+
+    // Above PUBLIC_MAX_SATS (0.4), and less than the code allows.
+    const some = await redeem(1, { turnstileToken: "ok", amount: 0.42 });
+    expect(some.status).toBe(200);
+    expect(some.body.amount).toBe(0.42);
+
+    // Here the codes' slice is the whole 0.45 day: the code still has
+    // redemptions left, but the day does not.
+    const full = await redeem(2, { turnstileToken: "ok" });
+    expect(full.status).toBe(429);
+    expect(full.body.detailMessage).toBe("Code redemptions are used up for today");
+    const status = (await (await SELF.fetch(`${ORIGIN}/api/status`)).json()) as Record<string, any>;
+    expect(status.spentTodaySats).toBe(42_000_000);
+  });
+
+  it("caps all codes together at CODE_DAILY_BUDGET_SATS, and public payouts share the day", async () => {
+    const admin = await adminCookie();
+    await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "MEETUP-A", label: "A", amount: 0.2, maxRedemptions: 10,
+    });
+    await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "MEETUP-B", label: "B", amount: 0.2, maxRedemptions: 10,
+    });
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+      (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 30_000_000;
+    });
+    const redeem = async (code: string, n: number) => {
+      const res = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "CF-Connecting-IP": `203.0.113.${120 + n}` },
+        body: JSON.stringify({
+          address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(70 + n), { version: "testnet" }),
+          code,
+          turnstileToken: "ok",
+        }),
+      });
+      return { status: res.status, body: (await res.json()) as Record<string, any> };
+    };
+
+    // A code larger than the slice could never pay, so it cannot be made.
+    const tooBig = await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "MEETUP-C", label: "C", amount: 0.46, maxRedemptions: 1,
+    });
+    expect(tooBig.status).toBe(400);
+    expect(tooBig.body.error).toMatch(/to 0\.45, the most codes may pay in a day/);
+
+    // A code made before the slice shrank is refused as too large, not as
+    // used up for today, which would repeat every day.
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+      (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 15_000_000;
+    });
+    const oversized = await redeem("MEETUP-A", 4);
+    expect(oversized.status).toBe(400);
+    expect(oversized.body.error).toMatch(/Codes pay at most 0\.15 DASH a day/);
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+      (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 30_000_000;
+    });
+
+    expect((await redeem("MEETUP-A", 1)).status).toBe(200);
+    // A different code, but the codes' shared 0.3 slice has only 0.1 left.
+    const second = await redeem("MEETUP-B", 2);
+    expect(second.status).toBe(429);
+    expect(second.body.detailMessage).toBe("Code redemptions are used up for today");
+    expect((await redeem("MEETUP-B", 3)).body.error).toBe("Faucet daily budget exhausted");
+    try {
+      // A smaller ask fits what is left of the slice.
+      const small = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.140" },
+        body: JSON.stringify({
+          address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(90), { version: "testnet" }),
+          code: "MEETUP-B",
+          amount: 0.1,
+          turnstileToken: "ok",
+        }),
+      });
+      expect(small.status).toBe(200);
+    } finally {
+      await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+        (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 45_000_000;
+      });
+    }
+    // The 0.3 the codes took came out of the same 0.45 day: a public 0.2 ask
+    // no longer fits.
+    const pub = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.141" },
+      body: JSON.stringify({
+        address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(91), { version: "testnet" }),
+        amount: 0.2,
+        turnstileToken: "ok",
+      }),
+    });
+    expect(pub.status).toBe(429);
+
+    // 0.1 public still fits (0.4 of 0.45). A 0.1 code then fits the codes'
+    // slice (0.4 of 0.45) but not the day, which public payouts share.
+    const fits = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.142" },
+      body: JSON.stringify({
+        address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(92), { version: "testnet" }),
+        amount: 0.1,
+        turnstileToken: "ok",
+      }),
+    });
+    expect(fits.status).toBe(200);
+    const day = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.143" },
+      body: JSON.stringify({
+        address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(93), { version: "testnet" }),
+        code: "MEETUP-A",
+        amount: 0.1,
+        turnstileToken: "ok",
+      }),
+    });
+    expect(day.status).toBe(429);
+    expect(((await day.json()) as any).detailMessage).toBe("The faucet's daily budget is used up for today");
   });
 
   it("issues single-use vouchers in a batch", async () => {
     const admin = await adminCookie();
-    const batch = await call(admin, "POST", "/api/admin/codes", { kind: "voucher", count: 3, label: "meetup", amount: 10 });
+    const batch = await call(admin, "POST", "/api/admin/codes", { kind: "voucher", count: 3, label: "meetup", amount: 0.1 });
     expect(batch.status).toBe(201);
     expect(batch.body.codes).toHaveLength(3);
     for (const v of batch.body.codes) {

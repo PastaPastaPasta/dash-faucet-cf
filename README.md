@@ -153,6 +153,18 @@ Response shapes match the old Python faucet, so existing clients and the
 Returns `503` with `status: "low_balance"` when the balance is under
 `MIN_BALANCE_SATS`.
 
+The reserve fields are measured, not configured. `avgDailySpendSats` is
+everything that left the faucet over the past week (payouts of every kind, plus
+fees), averaged per day; a log younger than a week is averaged over its own
+age, and never over less than a day. `runwayDays` is the balance divided by
+that rate, or `null` when nothing was spent. `reserveWarning` is `low_balance`
+under `MIN_BALANCE_SATS`, `low_runway` when fewer than `RUNWAY_WARN_DAYS`
+remain, and otherwise `null`. The cron logs the warning, the home page shows
+the runway, and the hourly `Watch faucet reserve` workflow fails while it is
+set. GitHub emails a failed scheduled run to whoever last changed its `cron`
+line, and pauses schedules in a repository with no activity for 60 days, so
+keep an eye on the Actions tab too.
+
 ### `POST /api/core-faucet`
 
 ```bash
@@ -362,10 +374,12 @@ sooner; mint a new one to extend it.
 ### Codes
 
 `POST /api/core-faucet` accepts `"code"` (or `"promoCode"`, the Python
-faucet's name). The captcha is still required, but the code replaces the
-public per-IP, per-address and daily-budget limits with its own:
+faucet's name). The captcha is still required, and the code replaces the
+public per-IP and per-address limits with its own. Code payouts still count
+against `DAILY_BUDGET_SATS`, and all codes together may take at most
+`CODE_DAILY_BUDGET_SATS` of it per UTC day, so no code can empty the faucet.
 
-- **event codes:** typeable (`DASHCON-26`, `MASTERNODE`), with an amount, a redemption cap
+- **event codes:** typeable (`<EVENT-CODE>`), with an amount, a redemption cap
   and an optional expiry. Each address may redeem one once. There is
   deliberately no per-IP rule, since a whole venue shares one NAT address. A
   guess costs only a captcha, so anything valuable should use a code nobody
@@ -569,7 +583,9 @@ Per-environment vars live in `wrangler.jsonc`; secrets are set with
 | `RATE_LIMIT_PER_HOUR` | Durable per-IP limit for the soft proof-of-work tier (IPv6 bucketed to /48) |
 | `RATE_LIMIT_TURNSTILE_PER_HOUR` | Same limit for a request backed by Turnstile |
 | `RATE_LIMIT_HARD_PER_HOUR` | Same limit for a request backed by the hard proof of work |
-| `DAILY_BUDGET_SATS` | Hard ceiling on total captcha-path payouts per UTC day |
+| `DAILY_BUDGET_SATS` | Hard ceiling on captcha-path and code payouts together per UTC day |
+| `CODE_DAILY_BUDGET_SATS` | Part of `DAILY_BUDGET_SATS` all code redemptions may use per UTC day (default: all of it) |
+| `RUNWAY_WARN_DAYS` | `reserveWarning` is `low_runway` below this many days at the past week's rate (default 7) |
 | `PUBLIC_MAX_SATS` | Largest `amount` a captcha alone may ask for (testnet only; default `PAYOUT_SATS`) |
 | `TURNSTILE_ABOVE_SATS` | Amounts above this need Turnstile, not proof of work (default `PUBLIC_MAX_SATS`) |
 | `IP_DAILY_SATS` | Captcha-path DASH one IP may receive per rolling 24 h (default 0: no limit; otherwise at least `PUBLIC_MAX_SATS`) |

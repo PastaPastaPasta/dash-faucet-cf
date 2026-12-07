@@ -101,6 +101,46 @@ describe("payout", () => {
     expect(blocked.code).toBe("budget_exhausted");
   });
 
+  it("logs what leaves the faucet, fees included, over a trailing week", async () => {
+    const t = treasury();
+    expect((await t.snapshot()).outflow.sats).toBe(0);
+    expect((await t.payout(recipient(50))).ok).toBe(true);
+    expect((await t.payout(recipient(51))).ok).toBe(true);
+
+    const young = (await t.snapshot()).outflow;
+    // Two payouts plus their fees; the change that came back is not spend.
+    expect(young.sats).toBeGreaterThan(2 * PAYOUT);
+    expect(young.sats).toBeLessThan(2 * PAYOUT + 10_000);
+    // A log this young is averaged over a day, not over its few seconds.
+    expect(young.windowMs).toBe(86_400_000);
+
+    const DAY = 86_400_000;
+    const age = (rowDays: [number, number], startedDays: number) =>
+      runInDurableObject(t, (_instance, state) => {
+        const sql = state.storage.sql;
+        const rows = sql.exec<{ rowid: number }>(`SELECT rowid FROM outflow_log ORDER BY rowid`).toArray();
+        rows.forEach((row, i) =>
+          sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - rowDays[i] * DAY, row.rowid),
+        );
+        sql.exec(`UPDATE outflow_start SET started_at = ?`, Date.now() - startedDays * DAY);
+      });
+
+    // Logging began 3 days ago: two payouts over 3 days.
+    await age([3, 2], 3);
+    const young3 = (await t.snapshot()).outflow;
+    expect(young3.sats).toBeGreaterThan(2 * PAYOUT);
+    expect(young3.windowMs).toBeGreaterThanOrEqual(3 * DAY);
+    expect(young3.windowMs).toBeLessThan(3 * DAY + 60_000);
+
+    // A month of logging, the 8-day-old payout aged out, and the week's only
+    // spend 3 days ago: that is one payout over a week, not over 3 days.
+    await age([8, 3], 30);
+    const aged = (await t.snapshot()).outflow;
+    expect(aged.sats).toBeGreaterThan(PAYOUT);
+    expect(aged.sats).toBeLessThan(PAYOUT + 10_000);
+    expect(aged.windowMs).toBe(7 * DAY);
+  });
+
   it("serialises concurrent payouts onto distinct coins", async () => {
     const t = treasury();
     // One coin, three simultaneous requests: each must chain off the previous
@@ -139,6 +179,8 @@ describe("broadcast settlement", () => {
     const snap = await t.snapshot();
     expect(snap.availableUtxos).toBe(0);
     expect(snap.spentToday).toBe(0);
+    // It may have landed, so the runway counts it.
+    expect(snap.outflow.sats).toBeGreaterThanOrEqual(PAYOUT);
   });
 
   it("retries an unresolved broadcast before giving up", async () => {
@@ -197,6 +239,7 @@ describe("broadcast settlement", () => {
     chain.broadcast = { kind: "accept" };
     const snap = await t.snapshot();
     expect(snap.availableUtxos).toBe(1);
+    expect(snap.outflow.sats).toBe(0);
   });
 });
 

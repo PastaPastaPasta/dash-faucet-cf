@@ -16,7 +16,7 @@ function address(n: number): Promise<string> {
 beforeEach(async () => {
   const stub = env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID));
   await runInDurableObject(stub, (_instance, state) => {
-    for (const table of ["claims", "ip_hits", "spent", "pending", "budget", "used_cap"]) {
+    for (const table of ["claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log", "outflow_start"]) {
       state.storage.sql.exec(`DELETE FROM ${table}`);
     }
   });
@@ -58,6 +58,33 @@ describe("requested amounts", () => {
     const res = await SELF.fetch("https://faucet.test/api/status");
     const body = (await res.json()) as Record<string, any>;
     expect(body.amountLimits).toEqual({ turnstileAbove: 0.2, publicMax: 0.4, signedInMax: 2000, perIpDaily: 0.6 });
+  });
+
+  it("report the measured spend rate and runway in status", async () => {
+    const status = async () =>
+      (await (await SELF.fetch("https://faucet.test/api/status")).json()) as Record<string, any>;
+    const idle = await status();
+    expect(idle).toMatchObject({ avgDailySpendSats: 0, runwayDays: null, runwayWarnDays: 7, reserveWarning: null });
+    expect(idle.codeDailyBudgetSats).toBe(idle.dailyBudgetSats);
+
+    expect((await post("/api/core-faucet", { address: await address(7), turnstileToken: "ok", amount: 0.4 })).status).toBe(200);
+    const after = await status();
+    // 0.4 plus its fee, averaged over the one-day floor.
+    expect(after.avgDailySpendSats).toBeGreaterThan(40_000_000);
+    expect(after.avgDailySpendSats).toBeLessThan(40_010_000);
+    // About 9.6 tDASH left at ~0.4/day: 23.9 days, comfortably above 7.
+    expect(after.runwayDays).toBe(Math.floor((after.balanceSats / after.avgDailySpendSats) * 10) / 10);
+    expect(after.runwayDays).toBeGreaterThan(20);
+    expect(after.reserveWarning).toBeNull();
+
+    // The same rate against a nearly empty faucet is a short runway.
+    chain.coins = [{ txid: "f".repeat(64), vout: 0, satoshis: 100_000_000 }];
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_instance, state) => {
+      state.storage.sql.exec(`DELETE FROM pending`);
+    });
+    const thin = await status();
+    expect(thin.runwayDays).toBeLessThan(7);
+    expect(thin.reserveWarning).toBe("low_runway");
   });
 
   it("refuse proof of work above the Turnstile threshold, without spending the token", async () => {

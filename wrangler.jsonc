@@ -60,18 +60,24 @@
         "RATE_LIMIT_PER_HOUR": "3",
         "RATE_LIMIT_TURNSTILE_PER_HOUR": "10",
         "RATE_LIMIT_HARD_PER_HOUR": "25",
-        // 1000 tDASH/day ceiling on captcha-path payouts
-        "DAILY_BUDGET_SATS": "100000000000",
-        // People pick an amount in the UI. Up to 10 tDASH any captcha does;
-        // up to 100 only Turnstile (proof of work is just CPU); above 100 a
+        // 500 tDASH/day ceiling on captcha-path and code payouts together.
+        // Sized from Nov 24 – Dec 6, when ordinary use averaged ~130/day.
+        "DAILY_BUDGET_SATS": "50000000000",
+        // Codes skip the per-IP limits, so they get at most 250 of the 500.
+        "CODE_DAILY_BUDGET_SATS": "25000000000",
+        // /api/status sets reserveWarning when the past week's spend rate
+        // leaves fewer days than this.
+        "RUNWAY_WARN_DAYS": "7",
+        // People pick an amount in the UI. Up to 2 tDASH any captcha does;
+        // up to 25 only Turnstile (proof of work is just CPU); above 25 a
         // code or a dash.org sign-in.
-        "TURNSTILE_ABOVE_SATS": "1000000000",
-        "PUBLIC_MAX_SATS": "10000000000",
-        // So a few large asks from one IP cannot take the whole budget...
-        "IP_DAILY_SATS": "10000000000",
-        // ...and asks above 10 together cannot take more than 600 of the
-        // 1000, leaving 400 a day (twice the old budget) for small ones.
-        "LARGE_DAILY_BUDGET_SATS": "60000000000",
+        "TURNSTILE_ABOVE_SATS": "200000000",
+        "PUBLIC_MAX_SATS": "2500000000",
+        // So a farm of fresh addresses behind one IP gets 25 a day (this
+        // must be at least PUBLIC_MAX_SATS)...
+        "IP_DAILY_SATS": "2500000000",
+        // ...and asks above 2 together cannot take more than 200 of the 500.
+        "LARGE_DAILY_BUDGET_SATS": "20000000000",
         // below this the faucet reports low_balance
         "MIN_BALANCE_SATS": "5000000000",
         "POOL_MIN": "8",

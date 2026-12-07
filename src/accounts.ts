@@ -106,6 +106,7 @@ export function migrateAccounts(
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS code_redemptions_address ON code_redemptions (code_id, address);
+    CREATE INDEX IF NOT EXISTS code_redemptions_created ON code_redemptions (created_at);
   `);
 
   const keyColumns = new Set(
@@ -357,6 +358,17 @@ export function checkCode(
     )
     .toArray();
   return prior.length > 0 ? { ok: false, reason: "used" } : { ok: true, code: row };
+}
+
+/** What every code together has paid since `since`. */
+export function codeSatsSince(sql: SqlStorage, since: number): number {
+  const row = sql
+    .exec<{ total: number | null }>(
+      `SELECT SUM(satoshis) AS total FROM code_redemptions WHERE created_at >= ?`,
+      since,
+    )
+    .toArray()[0];
+  return row?.total ?? 0;
 }
 
 export function recordRedemption(
