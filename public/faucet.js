@@ -1034,7 +1034,10 @@
                         ? `Up to ${formatAmount(publicMax)} ${corePresentation.currency} per request`
                         : `${formatAmount(Number(data.coreFaucetAmount))} ${corePresentation.currency} per request`;
                     $("coreReserveCurrency").textContent = corePresentation.currency;
-                    const coreCoverage = reserveCoverage(balance, data.dailyBudgetSats, corePresentation.currency);
+                    const coreCoverage = reserveCoverage(balance, data.dailyBudgetSats, corePresentation.currency, {
+                        days: data.runwayDays === null ? undefined : Number(data.runwayDays),
+                        warnDays: Number(data.runwayWarnDays),
+                    });
                     $("coreReserve").dataset.state = coreCoverage.state;
                     $("coreReserveCoverage").textContent = coreCoverage.label;
                     $("invitationReserve").hidden = !data.invitationsEnabled;

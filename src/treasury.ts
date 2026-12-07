@@ -23,6 +23,7 @@ import {
   listCodes,
   listRedemptions,
   migrateAccounts,
+  codeSatsSince,
   recordRedemption,
   updateCode,
   upsertUser,
@@ -68,6 +69,8 @@ export const TREASURY_ID = "faucet-v1";
 
 const HOUR_MS = 3_600_000;
 const DAY_MS = 86_400_000;
+/** The trailing window `/api/status` measures the spend rate over. */
+const OUTFLOW_WINDOW_MS = 7 * DAY_MS;
 
 /**
  * Grace period before a `spent` row whose outpoint has disappeared from the
@@ -280,6 +283,8 @@ export interface Snapshot {
   source: string;
   providers: ProviderStatus[];
   spentToday: number;
+  /** Everything that left the faucet (payouts and fees) in the trailing window. */
+  outflow: { sats: number; windowMs: number };
   invitations: {
     available: number;
     preparing: number;
@@ -365,6 +370,11 @@ interface InvitationRow {
   created_at: number;
 }
 
+function utcMidnight(now: number): number {
+  const today = new Date(now);
+  return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+}
+
 function utcDay(now: number): string {
   return new Date(now).toISOString().slice(0, 10);
 }
@@ -431,6 +441,10 @@ export class Treasury extends DurableObject<Env> {
         satoshis   INTEGER NOT NULL,
         created_at INTEGER NOT NULL,
         PRIMARY KEY (txid, vout)
+      );
+      CREATE TABLE IF NOT EXISTS outflow_log (
+        created_at INTEGER NOT NULL,
+        satoshis   INTEGER NOT NULL
       );
       CREATE TABLE IF NOT EXISTS budget (
         day      TEXT    PRIMARY KEY,
@@ -577,6 +591,7 @@ export class Treasury extends DurableObject<Env> {
     sql.exec(`DELETE FROM ip_hits WHERE created_at < ?`, now - DAY_MS);
     sql.exec(`DELETE FROM claims WHERE created_at < ?`, now - 7 * DAY_MS);
     sql.exec(`DELETE FROM budget WHERE day < ?`, utcDay(now - 7 * DAY_MS));
+    sql.exec(`DELETE FROM outflow_log WHERE created_at < ?`, now - OUTFLOW_WINDOW_MS);
     // A capToken past its own expiry can never be accepted again, so the row
     // proving it was spent has nothing left to protect.
     sql.exec(`DELETE FROM used_cap WHERE expires_at < ?`, now);
@@ -750,6 +765,12 @@ export class Treasury extends DurableObject<Env> {
 
   private recordSpend(built: BuiltTx, now: number): void {
     this.lockInputs(built, now);
+    const kept = built.ownOutputs.reduce((sum, out) => sum + out.satoshis, 0);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO outflow_log (created_at, satoshis) VALUES (?, ?)`,
+      now,
+      built.totalIn - kept,
+    );
     // Ours are never coinbases: spare the lookup when the change confirms.
     this.recordVerdict(built.txid, false, now);
     for (const out of built.ownOutputs) {
@@ -761,6 +782,34 @@ export class Treasury extends DurableObject<Env> {
         now,
       );
     }
+  }
+
+  /**
+   * Spend over the trailing window, and how much of the window it covers: a
+   * log younger than the window must not read as a slow week.
+   */
+  private outflow(now: number): Snapshot["outflow"] {
+    const row = this.ctx.storage.sql
+      .exec<{ total: number | null; oldest: number | null }>(
+        `SELECT SUM(satoshis) AS total, MIN(created_at) AS oldest
+           FROM outflow_log WHERE created_at > ?`,
+        now - OUTFLOW_WINDOW_MS,
+      )
+      .toArray()[0];
+    const oldest = row?.oldest ?? now;
+    return {
+      sats: row?.total ?? 0,
+      windowMs: Math.min(OUTFLOW_WINDOW_MS, Math.max(DAY_MS, now - oldest)),
+    };
+  }
+
+  private addToBudget(day: string, satoshis: number): void {
+    this.ctx.storage.sql.exec(
+      `INSERT INTO budget (day, satoshis) VALUES (?, ?)
+       ON CONFLICT(day) DO UPDATE SET satoshis = satoshis + excluded.satoshis`,
+      day,
+      satoshis,
+    );
   }
 
   private spentToday(day: string): number {
@@ -848,6 +897,22 @@ export class Treasury extends DurableObject<Env> {
           detail: `This code pays at most ${toDash(code.amount_sats)} DASH`,
         };
       }
+      // Codes skip the per-IP limits (one venue NAT serves a whole event), so
+      // they draw on the global daily budget, and on a slice of it of their
+      // own, which together bound what any code can take in a day.
+      const startOfDay = utcMidnight(now);
+      const codesToday = codeSatsSince(sql, startOfDay);
+      if (
+        codesToday + satoshis > cfg.codeDailyBudgetSats ||
+        this.spentToday(day) + satoshis > cfg.dailyBudgetSats
+      ) {
+        return {
+          ok: false,
+          code: "budget_exhausted",
+          detail: "Code redemptions are used up for today",
+          retryAfter: Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000)),
+        };
+      }
     } else {
       if (satoshis > cfg.amounts.publicMaxSats) {
         return {
@@ -876,10 +941,7 @@ export class Treasury extends DurableObject<Env> {
         };
       }
 
-      const midnight = (() => {
-        const today = new Date(now);
-        return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + 1);
-      })();
+      const midnight = utcMidnight(now) + DAY_MS;
       const untilMidnight = Math.max(1, Math.ceil((midnight - now) / 1000));
 
       // 2. Per-IP tDASH over the last day, so a few large asks from one place
@@ -1048,6 +1110,7 @@ export class Treasury extends DurableObject<Env> {
       // Same for a code: a retry must not redeem it twice.
       if (code && outcome.uncertain) {
         recordRedemption(sql, code, input.address, built.txid, satoshis, now);
+        this.addToBudget(day, satoshis);
       }
       if (user && outcome.uncertain) this.recordUserPayout(user, built, input.address, satoshis, now);
       return outcome.result;
@@ -1063,9 +1126,10 @@ export class Treasury extends DurableObject<Env> {
     } else if (user) {
       this.recordUserPayout(user, built, input.address, satoshis, now);
     } else if (code) {
-      // Code payouts, too, stay out of the public ledgers: the code's own cap
-      // and once-per-address rule are its limits.
+      // Codes stay out of the per-address and per-IP ledgers, but not out of
+      // the day's budget.
       recordRedemption(sql, code, input.address, built.txid, satoshis, now);
+      this.addToBudget(day, satoshis);
     } else {
       sql.exec(
         `INSERT OR REPLACE INTO claims (recipient, day, txid, satoshis, created_at)
@@ -1082,12 +1146,7 @@ export class Treasury extends DurableObject<Env> {
         now,
         satoshis,
       );
-      sql.exec(
-        `INSERT INTO budget (day, satoshis) VALUES (?, ?)
-         ON CONFLICT(day) DO UPDATE SET satoshis = satoshis + excluded.satoshis`,
-        day,
-        satoshis,
-      );
+      this.addToBudget(day, satoshis);
     }
 
     // A spent collateral coin is rebuilt now, not at the next cron. Key
@@ -1557,6 +1616,7 @@ export class Treasury extends DurableObject<Env> {
         source: view.source,
         providers: view.statuses,
         spentToday: this.spentToday(utcDay(now)),
+        outflow: this.outflow(now),
         invitations: this.invitationCounts(),
       };
     });

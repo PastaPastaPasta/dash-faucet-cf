@@ -31,6 +31,7 @@ import {
 } from "./http";
 import { checkCsrf, readSession } from "./auth";
 import { invitationTreasury, treasury } from "./durable";
+import { reserveRunway } from "./runway";
 import { handlePortal } from "./portal";
 import {
   invitationsUnfunded,
@@ -90,6 +91,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
   }
 
   const low = snap.balanceSats < cfg.minBalanceSats;
+  const runway = reserveRunway(snap.balanceSats, snap.outflow, cfg.runwayWarnDays, low);
   return json(
     {
       status: low ? "low_balance" : "ok",
@@ -121,6 +123,12 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       collateralUtxos: snap.collateralUtxos,
       spentTodaySats: snap.spentToday,
       dailyBudgetSats: cfg.dailyBudgetSats,
+      codeDailyBudgetSats: cfg.codeDailyBudgetSats,
+      // Measured, not configured: everything that left over the last week.
+      avgDailySpendSats: runway.avgDailySpendSats,
+      runwayDays: runway.runwayDays,
+      runwayWarnDays: cfg.runwayWarnDays,
+      reserveWarning: runway.warning,
       source: snap.source,
       providers: snap.providers,
       dryRun: cfg.dryRun,
@@ -706,5 +714,22 @@ export default {
     }
     const result = await treasury(env).maintain();
     console.log(`treasury maintenance: ${result.action} — ${result.detail}`);
+    try {
+      const snap = await treasury(env).snapshot();
+      const runway = reserveRunway(
+        snap.balanceSats,
+        snap.outflow,
+        cfg.runwayWarnDays,
+        snap.balanceSats < cfg.minBalanceSats,
+      );
+      if (runway.warning) {
+        console.warn(
+          `reserve warning: ${runway.warning} — balance ${toDash(snap.balanceSats)}, ` +
+            `${toDash(runway.avgDailySpendSats)}/day, runway ${runway.runwayDays ?? "n/a"} days`,
+        );
+      }
+    } catch (err) {
+      console.error(`reserve check failed: ${describeError(err)}`);
+    }
   },
 };

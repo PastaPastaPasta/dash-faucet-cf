@@ -359,6 +359,17 @@ export function checkCode(
   return prior.length > 0 ? { ok: false, reason: "used" } : { ok: true, code: row };
 }
 
+/** What every code together has paid since `since`. */
+export function codeSatsSince(sql: SqlStorage, since: number): number {
+  const row = sql
+    .exec<{ total: number | null }>(
+      `SELECT SUM(satoshis) AS total FROM code_redemptions WHERE created_at >= ?`,
+      since,
+    )
+    .toArray()[0];
+  return row?.total ?? 0;
+}
+
 export function recordRedemption(
   sql: SqlStorage,
   code: CodeRow,

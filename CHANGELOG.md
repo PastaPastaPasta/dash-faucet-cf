@@ -1,0 +1,21 @@
+# Changelog
+
+## 2026-12-07: testnet drain guardrails
+
+- The public event code `MASTERNODE` is retired: it was disabled in the
+  admin API, and the README no longer uses a real code as its example. It paid
+  1,005 tDASH per fresh address, and on 2026-12-06 it was redeemed twice for
+  masternode collateral.
+- Code redemptions now count against `DAILY_BUDGET_SATS`, and together they may
+  take at most `CODE_DAILY_BUDGET_SATS` a day.
+- Testnet limits are tighter. After a farm of 54 fresh addresses collected
+  717 tDASH in two hours, the testnet values are now:
+  - daily budget: 500 tDASH (was 1,000)
+  - codes: 250 tDASH a day
+  - asks above 2 tDASH: 200 tDASH a day (was 600)
+  - one IP: 25 tDASH a day (was 100)
+  - proof of work alone: up to 2 tDASH (was 10)
+  - Turnstile: up to 50 tDASH (was 100)
+- `/api/status` reports `avgDailySpendSats`, `runwayDays` and
+  `reserveWarning`. The home page shows the runway, and the hourly
+  `Watch faucet reserve` workflow fails while a warning is set.

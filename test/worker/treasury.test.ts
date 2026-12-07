@@ -101,6 +101,33 @@ describe("payout", () => {
     expect(blocked.code).toBe("budget_exhausted");
   });
 
+  it("logs what leaves the faucet, fees included, over a trailing week", async () => {
+    const t = treasury();
+    expect((await t.snapshot()).outflow.sats).toBe(0);
+    expect((await t.payout(recipient(50))).ok).toBe(true);
+    expect((await t.payout(recipient(51))).ok).toBe(true);
+
+    const young = (await t.snapshot()).outflow;
+    // Two payouts plus their fees; the change that came back is not spend.
+    expect(young.sats).toBeGreaterThan(2 * PAYOUT);
+    expect(young.sats).toBeLessThan(2 * PAYOUT + 10_000);
+    // A log this young is averaged over a day, not over its few seconds.
+    expect(young.windowMs).toBe(86_400_000);
+
+    const DAY = 86_400_000;
+    await runInDurableObject(t, (_instance, state) => {
+      const rows = state.storage.sql.exec<{ rowid: number }>(`SELECT rowid FROM outflow_log ORDER BY rowid`).toArray();
+      state.storage.sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - 3 * DAY, rows[0].rowid);
+      state.storage.sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - 8 * DAY, rows[1].rowid);
+    });
+    const aged = (await t.snapshot()).outflow;
+    // The 8-day-old payout fell out of the week; the 3-day-old one sets the window.
+    expect(aged.sats).toBeGreaterThan(PAYOUT);
+    expect(aged.sats).toBeLessThan(PAYOUT + 10_000);
+    expect(aged.windowMs).toBeGreaterThanOrEqual(3 * DAY);
+    expect(aged.windowMs).toBeLessThan(3 * DAY + 60_000);
+  });
+
   it("serialises concurrent payouts onto distinct coins", async () => {
     const t = treasury();
     // One coin, three simultaneous requests: each must chain off the previous
