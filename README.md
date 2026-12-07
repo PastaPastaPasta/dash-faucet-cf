@@ -263,8 +263,8 @@ What still applies to every key: a payout may never leave the wallet below
 `KEY_RESERVE_SATS` (before the fee), and it counts against `DAILY_BUDGET_SATS`,
 `AUTH_TOTAL_DAILY_SATS` and the identity's `AUTH_DAILY_SATS`. An `mn` payout
 therefore needs all three at 1000 DASH or more (the last through a key limit).
-Setting or clearing a key's own limit moves that key's payouts for the day
-between its own allowance and its owner's.
+Each payout stays charged to the allowance it was made under, so setting or
+clearing a key's own limit later never hands anything back.
 
 A payout one coin cannot cover is built from up to `MAX_PAYOUT_INPUTS` (500)
 of the largest *confirmed* coins, so a large amount needs no big coin. CPU

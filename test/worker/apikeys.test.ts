@@ -225,9 +225,27 @@ describe("daily limits", () => {
     });
     // ...and the rest is the public's.
     expect((await t.payout({ ...recipient(33), ip: "203.0.113.60" })).ok).toBe(true);
-    // Back to the default, the key rejoins Alice's allowance: 0.3 of her 0.2.
+    // Back to the default, the key draws on Alice's allowance again, where
+    // only her own 0.1 counts: what it took on its own limit stays there.
     expect((await t.setKeyDailyLimit(own.key.id, null))?.dailyLimitSats).toBeNull();
-    expect(await t.payout({ ...recipient(34), apiKeyHash })).toMatchObject({
+    expect(await t.payout({ ...recipient(34), apiKeyHash, requestedSats: 15_000_000 })).toMatchObject({
+      ok: false,
+      code: "budget_exhausted",
+      detail: "This account has 0.1 DASH left today; ask for that much or less",
+    });
+  });
+
+  it("never hand an owner back what a key took when an admin later limits it", async () => {
+    const t = await tight();
+    const own = await t.issueOwnKey({ who: alice, label: "ci", maxActive: 5, ttlMs: 0 });
+    if (!own.ok) throw new Error("issue failed");
+    const user = { id: alice.id, email: alice.email };
+    expect((await t.payout({ ...recipient(47), apiKeyHash: hashApiKey(own.token), requestedSats: 20_000_000 })).ok).toBe(true);
+    // Restricting the key starts its own allowance from now...
+    await t.setKeyDailyLimit(own.key.id, 1_000_000);
+    expect((await t.payout({ ...recipient(48), apiKeyHash: hashApiKey(own.token), requestedSats: 1_000_000 })).ok).toBe(true);
+    // ...while what it took before still counts against Alice's.
+    expect(await t.payout({ ...recipient(49), user })).toMatchObject({
       ok: false,
       code: "budget_exhausted",
       detail: "This account's 0.2 DASH for today is used up",

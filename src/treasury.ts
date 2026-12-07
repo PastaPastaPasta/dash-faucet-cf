@@ -219,7 +219,7 @@ interface ApiKeyRow {
   created_by: string | null;
   revoked_by: string | null;
   day_sats: number | null;
-  /** The key a rotation replaced, chained back to the first; null for the key itself. */
+  /** The first key of its rotation chain; null on that first key. */
   pool_id: string | null;
   /** Only present when the query joins `users`. */
   owner_email: string | null;
@@ -234,6 +234,11 @@ interface IdentityPool {
   owner: string | null;
   keyId: string | null;
   limitSats: number | null;
+}
+
+/** How `key_payouts.pool` names an allowance. */
+function poolName(pool: IdentityPool): string {
+  return pool.keyId !== null ? `key:${pool.keyId}` : `user:${pool.owner ?? ""}`;
 }
 
 function keyPool(row: ApiKeyRow): IdentityPool {
@@ -574,6 +579,27 @@ export class Treasury extends DurableObject<Env> {
       selfServeKeysExpire: this.config.auth.keyTtlMs > 0,
       adminKeyTtlMs: this.config.auth.adminKeyTtlMs,
     });
+    // Which daily allowance a key payout drew on, fixed when it is made, so
+    // changing a key's limit later never moves what it already took.
+    const payoutColumns = new Set(
+      this.ctx.storage.sql
+        .exec<{ name: string }>(`PRAGMA table_info(key_payouts)`)
+        .toArray()
+        .map((row) => row.name),
+    );
+    if (!payoutColumns.has("pool")) {
+      this.ctx.storage.sql.exec(`ALTER TABLE key_payouts ADD COLUMN pool TEXT`);
+      this.ctx.storage.sql.exec(
+        `UPDATE key_payouts SET pool = (
+           SELECT CASE WHEN k.owner IS NULL OR k.day_sats IS NOT NULL
+                       THEN 'key:' || COALESCE(k.pool_id, k.id)
+                       ELSE 'user:' || k.owner END
+             FROM api_keys k WHERE k.id = key_payouts.key_id)`,
+      );
+    }
+    this.ctx.storage.sql.exec(
+      `CREATE INDEX IF NOT EXISTS key_payouts_pool ON key_payouts (pool, created_at)`,
+    );
   }
 
   /**
@@ -1282,7 +1308,7 @@ export class Treasury extends DurableObject<Env> {
     const limitSats = pool.limitSats ?? cfg.apiKeys.dailySats;
     const who = pool.keyId !== null ? "This key" : "This account";
     const whose = pool.keyId !== null ? "This key's" : "This account's";
-    const wholeDay = Math.min(cfg.dailyBudgetSats, cfg.apiKeys.totalDailySats);
+    const wholeDay = cfg.apiKeys.totalDailySats;
     if (satoshis > wholeDay) {
       return {
         ok: false,
@@ -1350,28 +1376,19 @@ export class Treasury extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const sum = (query: string, ...args: (string | number)[]) =>
       sql.exec<{ total: number | null }>(query, ...args).toArray()[0]?.total ?? 0;
-    if (pool.keyId !== null) {
-      // Every rotation of the key, so rotating never buys a fresh allowance.
-      return sum(
-        `SELECT SUM(p.satoshis) AS total FROM key_payouts p
-           JOIN api_keys k ON k.id = p.key_id
-          WHERE COALESCE(k.pool_id, k.id) = ? AND p.created_at >= ?`,
-        pool.keyId,
-        since,
-      );
-    }
-    const owner = pool.owner ?? "";
+    // A key's own pool is named after the first key of its rotations, so
+    // rotating never buys a fresh allowance.
+    const keyed = sum(
+      `SELECT SUM(satoshis) AS total FROM key_payouts WHERE pool = ? AND created_at >= ?`,
+      poolName(pool),
+      since,
+    );
+    if (pool.keyId !== null) return keyed;
     return (
+      keyed +
       sum(
         `SELECT SUM(satoshis) AS total FROM user_payouts WHERE user_id = ? AND created_at >= ?`,
-        owner,
-        since,
-      ) +
-      sum(
-        `SELECT SUM(p.satoshis) AS total FROM key_payouts p
-           JOIN api_keys k ON k.id = p.key_id
-          WHERE k.owner = ? AND k.day_sats IS NULL AND p.created_at >= ?`,
-        owner,
+        pool.owner ?? "",
         since,
       )
     );
@@ -1386,13 +1403,14 @@ export class Treasury extends DurableObject<Env> {
   ): void {
     const sql = this.ctx.storage.sql;
     sql.exec(
-      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at, pool)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       key.id,
       built.txid,
       address,
       satoshis,
       now,
+      poolName(keyPool(key)),
     );
     sql.exec(
       `UPDATE api_keys SET last_used_at = ?, payouts = payouts + 1,
