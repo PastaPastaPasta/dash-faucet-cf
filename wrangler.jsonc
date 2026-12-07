@@ -60,7 +60,9 @@
         "RATE_LIMIT_PER_HOUR": "3",
         "RATE_LIMIT_TURNSTILE_PER_HOUR": "10",
         "RATE_LIMIT_HARD_PER_HOUR": "25",
-        // 500 tDASH/day ceiling on every payout: captcha, code, signed-in and key.
+        // 500 tDASH/day ceiling on captcha, code, signed-in and key payouts.
+        // Outside it: dash.org sign-ins and their keys, mn-key collateral, and
+        // masternode-level (1000-1010) code payouts.
         // Sized from Nov 24 – Dec 6, when ordinary use averaged ~130/day.
         "DAILY_BUDGET_SATS": "50000000000",
         // Codes skip the per-IP limits, so they get at most 250 of the 500.
@@ -80,6 +82,10 @@
         "LARGE_DAILY_BUDGET_SATS": "20000000000",
         // below this the faucet reports low_balance
         "MIN_BALANCE_SATS": "5000000000",
+        // Below 2,500 tDASH, room for only two masternode payouts, /api/status
+        // sets reserveWarning: low_reserve and the hourly watch asks for a
+        // 4,000 tDASH refill. The faucet keeps paying.
+        "RESERVE_WARN_SATS": "250000000000",
         "POOL_MIN": "8",
         "POOL_TARGET": "20",
         "POOL_UTXO_SATS": "500000000",
@@ -119,7 +125,8 @@
         "ADMIN_TOKEN_SHA256": "1c1845de62422b182ecfcf0054aae10fb805e90b129f55234dc906f75799e4b7",
         // 100 tDASH per UTC day for one signed-in person and their own keys
         // together, or for one admin-minted key; an admin may give a named key
-        // its own limit. All of it counts towards DAILY_BUDGET_SATS.
+        // its own limit. It counts towards DAILY_BUDGET_SATS; UNCAPPED_EMAIL_DOMAIN
+        // sign-ins and their keys are exempt.
         "AUTH_DAILY_SATS": "10000000000",
         // Keys and accounts together take at most 200 of the 500. With the
         // codes' 250, that leaves the public at least 50 a day.
@@ -146,6 +153,9 @@
         // (Google Workspace) and numeric id (GitHub, immune to renames).
         "AUTH_ORIGIN": "https://faucet.dashhq.org",
         "AUTH_EMAIL_DOMAIN": "dash.org",
+        // A verified dash.org sign-in, and keys it owns, skip every daily cap:
+        // AUTH_DAILY_SATS, AUTH_TOTAL_DAILY_SATS and DAILY_BUDGET_SATS.
+        "UNCAPPED_EMAIL_DOMAIN": "dash.org",
         "AUTH_GITHUB_ORG": "dashpay",
         // Every dash.org Google account is an admin (pasta, 10-30).
         "AUTH_ADMINS": "google:@dash.org,github:6443210",

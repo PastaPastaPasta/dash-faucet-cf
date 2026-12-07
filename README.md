@@ -158,8 +158,10 @@ everything that left the faucet over the past week (payouts of every kind, plus
 fees), averaged per day; a log younger than a week is averaged over its own
 age, and never over less than a day. `runwayDays` is the balance divided by
 that rate, or `null` when nothing was spent. `reserveWarning` is `low_balance`
-under `MIN_BALANCE_SATS`, `low_runway` when fewer than `RUNWAY_WARN_DAYS`
-remain, and otherwise `null`. The cron logs the warning, the home page shows
+under `MIN_BALANCE_SATS`, `low_reserve` under `RESERVE_WARN_SATS` (2,500 tDASH
+on testnet, room for two masternode payouts; the faucet keeps paying),
+`low_runway` when fewer than `RUNWAY_WARN_DAYS` remain, and otherwise `null`.
+Refill in 4,000 tDASH batches. The cron logs the warning, the home page shows
 the runway, and the hourly `Watch faucet reserve` workflow fails while it is
 set. GitHub emails a failed scheduled run to whoever last changed its `cron`
 line, and pauses schedules in a repository with no activity for 60 days, so
@@ -208,6 +210,22 @@ the day. The public's floor is what codes and keys leave:
 on testnet). An admin can give a
 named key its own limit (see below). Google and GitHub sign-ins are separate
 identities with separate allowances.
+
+**`UNCAPPED_EMAIL_DOMAIN`** (`dash.org` on testnet) lifts every daily cap above
+for a sign-in that verified that domain, and for keys such a person owns:
+`AUTH_DAILY_SATS`, `AUTH_TOTAL_DAILY_SATS` and `DAILY_BUDGET_SATS`, and none of
+it counts towards them. `KEY_MAX_PER_REQUEST_SATS` and `KEY_RESERVE_SATS`
+still apply. Verified means what the provider vouched for at sign-in, sealed
+into the session and recorded on the person's `users` row: a Google
+Workspace sign-in (`hd`), or a GitHub account with a verified address in the
+domain. GitHub org membership alone does not count, and an address typed
+anywhere never does. A key belongs to whoever created it at `/keys`
+(`api_keys.owner`); it is uncapped while its owner's last sign-in, within 30
+days, verified the domain, so the keys of someone who can no longer sign in
+fall back to the caps. GitHub never rechecks an address once it is verified,
+so someone who keeps a dash.org address on their GitHub account stays
+uncapped; revoke their keys from the admin page. Admin-minted keys have no owner and stay capped, except
+`mn` keys. A per-key limit an admin sets still binds an uncapped key.
 
 Errors carry both a flat shape and FastAPI's nested `detail`, so old and new
 clients both work:
@@ -260,11 +278,12 @@ curl -X POST https://faucet.thepasta.org/api/core-faucet \
 | `mn` | exactly 1000 DASH in one output — a masternode collateral; `amount` must be omitted | 1 per rolling 24 h by default |
 
 What still applies to every key: a payout may never leave the wallet below
-`KEY_RESERVE_SATS` (before the fee), and it counts against `DAILY_BUDGET_SATS`,
-`AUTH_TOTAL_DAILY_SATS` and the identity's `AUTH_DAILY_SATS`. An `mn` payout
-therefore needs all three at 1000 DASH or more (the last through a key limit).
-Each payout stays charged to the allowance it was made under, so setting or
-clearing a key's own limit later never hands anything back.
+`KEY_RESERVE_SATS` (before the fee). A `trusted` key also counts against
+`DAILY_BUDGET_SATS`, `AUTH_TOTAL_DAILY_SATS` and its identity's
+`AUTH_DAILY_SATS`, unless a verified `UNCAPPED_EMAIL_DOMAIN` person owns it.
+An `mn` key's collateral counts against none of them; its `perDay` count is
+its limit. Each payout stays charged to the allowance it was made under, so
+setting or clearing a key's own limit later never hands anything back.
 
 A payout one coin cannot cover is built from up to `MAX_PAYOUT_INPUTS` (500)
 of the largest *confirmed* coins, so a large amount needs no big coin. CPU
@@ -324,7 +343,7 @@ Only each key's SHA-256 is stored; the plaintext is shown once.
 
 ```bash
 ADMIN="Authorization: Bearer $(cat ~/.config/dash-faucet/admin-token)"
-# tier: trusted | mn; perDay: optional positive integer, or null for unlimited
+# tier: trusted | mn; perDay: optional positive integer, or null for unlimited (trusted only)
 curl -X POST https://faucet.thepasta.org/api/admin/keys -H "$ADMIN" \
   -H 'content-type: application/json' -d '{"label":"alice (DCG)","tier":"trusted"}'
 curl https://faucet.thepasta.org/api/admin/keys -H "$ADMIN"          # list, with usage
@@ -397,8 +416,11 @@ faucet's name). The captcha is still required, and the code replaces the
 public per-IP and per-address limits with its own. Code payouts still count
 against `DAILY_BUDGET_SATS`, and all codes together may take at most
 `CODE_DAILY_BUDGET_SATS` of it per UTC day, so no code can empty the faucet.
+The exception is a masternode-level code (1000 to 1010 DASH, a collateral and
+its fees): funding masternodes is what the testnet faucet is for, so neither
+budget blocks or counts it. Each address still redeems it once.
 
-- **event codes:** typeable (`<EVENT-CODE>`), with an amount, a redemption cap
+- **event codes:** typeable (`DASHCON-26`, `MASTERNODE`), with an amount, a redemption cap
   and an optional expiry. Each address may redeem one once. There is
   deliberately no per-IP rule, since a whole venue shares one NAT address. A
   guess costs only a captcha, so anything valuable should use a code nobody
@@ -612,6 +634,8 @@ Per-environment vars live in `wrangler.jsonc`; secrets are set with
 | `IP_DAILY_SATS` | Captcha-path DASH one IP may receive per rolling 24 h (default 0: no limit; otherwise at least `PUBLIC_MAX_SATS`) |
 | `LARGE_DAILY_BUDGET_SATS` | Part of `DAILY_BUDGET_SATS` asks above `TURNSTILE_ABOVE_SATS` may use per UTC day (default: all of it) |
 | `MIN_BALANCE_SATS` | Below this, status reports `low_balance` |
+| `RESERVE_WARN_SATS` | Below this, `reserveWarning` is `low_reserve` while the faucet keeps paying (default 0, off) |
+| `UNCAPPED_EMAIL_DOMAIN` | Verified sign-ins in this domain, and keys they own, skip every daily cap; must equal `AUTH_EMAIL_DOMAIN` (default empty, off) |
 | `POOL_MIN` / `POOL_TARGET` / `POOL_UTXO_SATS` | Pool maintenance thresholds |
 | `TURNSTILE_SITE_KEY` | Public key, served to the UI |
 | `CAP_C` / `CAP_S` / `CAP_D` | Soft proof-of-work shape. Rejected at startup unless `c,s ∈ 1..256`, `d ∈ 1..6` and `c × 16^d ≤ 64M` — the bounds the Swift SDK enforces client-side |

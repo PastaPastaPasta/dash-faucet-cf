@@ -288,16 +288,27 @@ describe("daily limits", () => {
     });
   });
 
-  it("refuse an mn collateral larger than what keys may take in a whole day", async () => {
+  it("pay an mn collateral whatever the day's budgets, and count none of it", async () => {
     const t = await tight();
+    // The public has already spent its day...
+    for (let i = 0; i < 3; i += 1) {
+      expect((await t.payout({ ...recipient(40 + i), ip: `203.0.113.${80 + i}` })).ok).toBe(true);
+    }
     const { token } = await t.createApiKey({ label: "mn-op", tier: "mn" });
     const r = await t.payout({ ...recipient(44), apiKeyHash: hashApiKey(token) });
-    expect(r).toMatchObject({
-      ok: false,
-      code: "bad_request",
-      detail: "1000 DASH is more than the faucet pays keys and accounts in a whole day (0.3 DASH)",
-    });
-    expect(chain.broadcastAttempts).toHaveLength(0);
+    expect(r.ok && r.satoshis).toBe(1000 * COIN);
+    expect((await t.snapshot()).spentToday).toBe(3 * PAYOUT);
+    // ...and the key's own count is still its limit.
+    expect(await t.payout({ ...recipient(45), apiKeyHash: hashApiKey(token) })).toMatchObject({ ok: false, code: "rate_limited" });
+  });
+
+  it("let an uncapped signed-in person past every daily cap without spending the day", async () => {
+    const t = await tight();
+    const user = { id: alice.id, email: alice.email, uncapped: true };
+    expect((await t.payout({ ...recipient(46), user, requestedSats: 500 * COIN })).ok).toBe(true);
+    expect((await t.snapshot()).spentToday).toBe(0);
+    // Everyone else still has the whole day.
+    expect((await t.payout({ ...recipient(47), user: { id: "google:bob", email: "bob@dash.org" }, requestedSats: 20_000_000 })).ok).toBe(true);
   });
 
   it("charge a signed-in payout that may have landed to the person and to the day", async () => {

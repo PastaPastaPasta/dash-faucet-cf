@@ -49,6 +49,8 @@ export default defineConfig({
                 IP_DAILY_SATS: "60000000",
                 LARGE_DAILY_BUDGET_SATS: "40000000",
                 MIN_BALANCE_SATS: "0",
+                // Tests that want the reserve warning set it on their own.
+                RESERVE_WARN_SATS: "0",
                 POOL_MIN: "2",
                 POOL_TARGET: "4",
                 POOL_UTXO_SATS: "20000000",

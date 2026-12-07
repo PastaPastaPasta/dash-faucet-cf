@@ -475,6 +475,159 @@ describe("signed-in payouts", () => {
   });
 });
 
+describe("uncapped dash.org sign-ins", () => {
+  // vitest.config.ts: a 0.45 day, 0.2 per identity and 0.3 for all keys and
+  // accounts. UNCAPPED_EMAIL_DOMAIN is dash.org, as in wrangler.jsonc.
+  const address = RECIPIENT.testnet.address;
+  async function pay(auth: { cookie?: string; csrf?: string; key?: string }, body: Record<string, unknown>) {
+    const res = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        Origin: ORIGIN,
+        ...(auth.cookie ? { Cookie: auth.cookie } : {}),
+        ...(auth.csrf ? { "X-CSRF-Token": auth.csrf } : {}),
+        ...(auth.key ? { Authorization: `Bearer ${auth.key}` } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, body: (await res.json()) as Record<string, any> };
+  }
+  const ledger = () =>
+    runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) => ({
+      budget: state.storage.sql.exec(`SELECT COALESCE(SUM(satoshis), 0) AS n FROM budget`).one().n,
+      uncapped: state.storage.sql.exec(`SELECT COUNT(*) AS n FROM user_payouts WHERE uncapped = 1`).one().n,
+    }));
+
+  it("lets a verified Google Workspace sign-in take more than any daily cap, uncounted", async () => {
+    googleClaims = dashOrg();
+    const { cookie } = await login("google");
+    const who = await me(cookie);
+    expect(who).toMatchObject({ uncapped: true, maxAmount: 2000 });
+    // 1 tDASH is five times the person's 0.2 and twice the whole 0.45 day.
+    for (let i = 0; i < 2; i += 1) {
+      const r = await pay({ cookie, csrf: who.csrf }, { address, amount: 1 });
+      expect(r.status).toBe(200);
+    }
+    expect(await ledger()).toEqual({ budget: 0, uncapped: 2 });
+  });
+
+  it("verifies a GitHub account only through a verified dash.org address, not org membership", async () => {
+    github = { ...github, member: true };
+    const member = (await login("github")).cookie!;
+    const memberMe = await me(member);
+    expect(memberMe).toMatchObject({ uncapped: false, maxAmount: 0.2 });
+    expect(await pay({ cookie: member, csrf: memberMe.csrf }, { address, amount: 1 })).toMatchObject({ status: 400 });
+
+    github = { id: 8, login: "staff", emails: [{ email: "staff@dash.org", verified: true, primary: false }], member: false };
+    const staff = (await login("github")).cookie!;
+    const staffMe = await me(staff);
+    expect(staffMe.uncapped).toBe(true);
+    expect((await pay({ cookie: staff, csrf: staffMe.csrf }, { address, amount: 1 })).status).toBe(200);
+  });
+
+  it("cannot be claimed with a typed address or a request field", async () => {
+    // A GitHub session from before the field existed, showing a dash.org
+    // address: not proof, until its next sign-in verifies it.
+    const legacy = sessionCookie({ id: "github:9", provider: "github", email: "someone@dash.org", login: "x" });
+    const { csrf } = await me(legacy);
+    expect((await me(legacy)).uncapped).toBe(false);
+    const forged = await pay({ cookie: legacy, csrf }, { address, amount: 0.25, uncapped: true, email: "pasta@dash.org" });
+    expect(forged.status).toBe(400);
+    expect(forged.body.error).toMatch(/This account may take at most 0.2 DASH a day/);
+    // Another verified domain never counts.
+    const otherDomain = sessionCookie({ id: "github:10", provider: "github", email: "x@evil.org", verifiedDomain: "evil.org" });
+    expect((await me(otherDomain)).uncapped).toBe(false);
+    expect(await ledger()).toEqual({ budget: 0, uncapped: 0 });
+  });
+
+  it("uncaps keys a verified person created at /keys, and no others", async () => {
+    googleClaims = dashOrg();
+    const staff = (await login("google")).cookie!;
+    const staffKey = await call(staff, "POST", "/api/me/keys", { label: "ci" });
+    expect((await pay({ key: staffKey.body.token }, { address, amount: 1 })).status).toBe(200);
+
+    github = { ...github, member: true };
+    const member = (await login("github")).cookie!;
+    const memberKey = await call(member, "POST", "/api/me/keys", { label: "ci" });
+    expect((await pay({ key: memberKey.body.token }, { address, amount: 1 })).status).toBe(400);
+
+    // An admin-minted key belongs to nobody, whoever minted it.
+    const minted = await SELF.fetch(`${ORIGIN}/api/admin/keys`, {
+      method: "POST",
+      headers: { Authorization: "Bearer test-admin-token", "content-type": "application/json" },
+      body: JSON.stringify({ label: "plain", tier: "trusted" }),
+    });
+    const { token } = (await minted.json()) as { token: string };
+    expect((await pay({ key: token }, { address, amount: 1 })).status).toBe(400);
+    expect((await pay({ key: memberKey.body.token }, { address, amount: 1005 })).status).toBe(400);
+  });
+
+  it("caps a verified person's key again once their sign-in is 30 days old, or an admin limits it", async () => {
+    googleClaims = dashOrg();
+    const staff = (await login("google")).cookie!;
+    const made = await call(staff, "POST", "/api/me/keys", { label: "ci" });
+    const key = made.body.token as string;
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(200);
+
+    const admin = await (async () => {
+      googleClaims = dashOrg("admin@dash.org", "g-admin");
+      return (await login("google")).cookie!;
+    })();
+    expect((await call(admin, "PATCH", `/api/admin/keys/${made.body.key.id}`, { dailyLimit: 0.1 })).status).toBe(200);
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(400);
+    expect((await call(admin, "PATCH", `/api/admin/keys/${made.body.key.id}`, { dailyLimit: null })).status).toBe(200);
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(200);
+
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) => {
+      state.storage.sql.exec(`UPDATE users SET last_login_at = ? WHERE id = 'google:g-1'`, Date.now() - 31 * 86_400_000);
+    });
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(400);
+  });
+
+  it("refuses an mn key without a per-day count", async () => {
+    googleClaims = dashOrg("admin@dash.org", "g-admin");
+    const admin = (await login("google")).cookie!;
+    expect((await call(admin, "POST", "/api/admin/keys", { label: "op", tier: "mn", perDay: null })).status).toBe(400);
+    expect((await call(admin, "POST", "/api/admin/keys", { label: "op", tier: "mn", perDay: 2 })).status).toBe(201);
+  });
+
+  it("pays a masternode-level code whatever the day's budgets, and counts none of it", async () => {
+    googleClaims = dashOrg("admin@dash.org", "g-admin");
+    const admin = (await login("google")).cookie!;
+    const made = await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "MASTERNODE", label: "Masternode", amount: 1005, maxRedemptions: 10000,
+    });
+    expect(made.status).toBe(201);
+    expect((await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "TOO-BIG", label: "x", amount: 1011, maxRedemptions: 1,
+    })).status).toBe(400);
+    const redeem = await pay({}, { address, code: "masternode", turnstileToken: "ok" });
+    expect(redeem.status).toBe(200);
+    expect(redeem.body.amount).toBe(1005);
+    const counted = await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) =>
+      state.storage.sql.exec(`SELECT COALESCE(SUM(satoshis), 0) AS n FROM budget`).one().n,
+    );
+    expect(counted).toBe(0);
+    // Once per address, as before.
+    expect((await pay({}, { address, code: "masternode", turnstileToken: "ok" })).status).not.toBe(200);
+  });
+
+  it("keeps the budgets on a larger legacy code, even for a masternode-sized ask", async () => {
+    googleClaims = dashOrg("admin@dash.org", "g-admin");
+    const admin = (await login("google")).cookie!;
+    expect((await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "LEGACY", label: "Legacy", amount: 1005, maxRedemptions: 10,
+    })).status).toBe(201);
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) => {
+      state.storage.sql.exec(`UPDATE codes SET amount_sats = ? WHERE code = 'LEGACY'`, 2000 * 100_000_000);
+    });
+    const r = await pay({}, { address, code: "legacy", amount: 1005, turnstileToken: "ok" });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/Codes pay at most/);
+  });
+});
+
 describe("admin", () => {
   async function adminCookie() {
     googleClaims = dashOrg("admin@dash.org", "g-admin");

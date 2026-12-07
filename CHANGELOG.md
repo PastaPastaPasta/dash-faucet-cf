@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-07: masternode payouts and dash.org sign-ins are uncapped
+
+Funding masternodes is what the testnet faucet is for, so the Dec 6
+masternode payouts were intended use.
+
+- The `MASTERNODE` code is back: re-enabled at 1,005 tDASH, and in the README
+  again.
+- Masternode-level payouts (1,000 to 1,010 tDASH) are neither blocked nor
+  counted by any daily budget: codes of that amount, and every `mn` key
+  collateral. Codes may be created at that amount again.
+- A verified dash.org sign-in, and keys its person created, skip every daily
+  cap (`UNCAPPED_EMAIL_DOMAIN`). Plain keys, GitHub org members without a
+  verified dash.org address, codes and the public keep the limits of
+  2026-12-07.
+- `reserveWarning` is `low_reserve` below 2,500 tDASH (`RESERVE_WARN_SATS`),
+  room for two masternode payouts. The faucet keeps paying, and the hourly
+  watch asks for a 4,000 tDASH refill.
+
 ## 2026-12-07: caps on signed-in and key payouts
 
 - Signed-in and API-key payouts now count against `DAILY_BUDGET_SATS`, which

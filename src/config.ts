@@ -94,6 +94,8 @@ export interface Env {
   AUTH_ORIGIN?: string;
   /** Google Workspace domain whose verified accounts may sign in. */
   AUTH_EMAIL_DOMAIN?: string;
+  UNCAPPED_EMAIL_DOMAIN?: string;
+  RESERVE_WARN_SATS?: string;
   /** GitHub organization whose active members may sign in. */
   AUTH_GITHUB_ORG?: string;
   /**
@@ -134,6 +136,12 @@ export interface AuthConfig {
   origin: string;
   sessionSecret: string;
   emailDomain: string;
+  /**
+   * Identities whose sign-in verified this domain, and keys they own, skip
+   * every daily cap. Empty: nobody does. Must be `emailDomain`, the only
+   * domain a sign-in verifies.
+   */
+  uncappedDomain: string;
   githubOrg: string;
   admins: Set<string>;
   google: OAuthClient | null;
@@ -166,6 +174,8 @@ export interface FaucetConfig {
   codeDailyBudgetSats: number;
   /** `/api/status` warns once the 7-day spend rate leaves fewer days than this. */
   runwayWarnDays: number;
+  /** ...or once the balance falls below this, while the faucet still pays. */
+  reserveWarnSats: number;
   /**
    * What a captcha-path caller may ask for. Anything above `publicMaxSats`
    * needs a code or a signed-in session; anything above `turnstileAboveSats`
@@ -416,10 +426,18 @@ function authConfig(env: Env, network: NetworkName): AuthConfig {
       );
     }
   }
+  const emailDomain = (env.AUTH_EMAIL_DOMAIN ?? "dash.org").trim().toLowerCase();
+  const uncappedDomain = (env.UNCAPPED_EMAIL_DOMAIN ?? "").trim().toLowerCase();
+  if (uncappedDomain && uncappedDomain !== emailDomain) {
+    throw new Error(
+      `UNCAPPED_EMAIL_DOMAIN must be AUTH_EMAIL_DOMAIN (${emailDomain}), the domain sign-in verifies, got ${uncappedDomain}`,
+    );
+  }
   return {
     origin: usable ? origin : "",
     sessionSecret: usable ? sessionSecret : "",
-    emailDomain: (env.AUTH_EMAIL_DOMAIN ?? "dash.org").trim().toLowerCase(),
+    emailDomain,
+    uncappedDomain,
     githubOrg: (env.AUTH_GITHUB_ORG ?? "dashpay").trim(),
     admins,
     google: usable ? oauthClient(env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET) : null,
@@ -578,6 +596,7 @@ export function resolveConfig(env: Env): FaucetConfig {
       int("CODE_DAILY_BUDGET_SATS", env.CODE_DAILY_BUDGET_SATS, dailyBudgetSats),
     ),
     runwayWarnDays: int("RUNWAY_WARN_DAYS", env.RUNWAY_WARN_DAYS, 7),
+    reserveWarnSats: int("RESERVE_WARN_SATS", env.RESERVE_WARN_SATS, 0),
     minBalanceSats: int("MIN_BALANCE_SATS", env.MIN_BALANCE_SATS, 0),
     poolMin: int("POOL_MIN", env.POOL_MIN, 8),
     poolTarget: int("POOL_TARGET", env.POOL_TARGET, 20),
