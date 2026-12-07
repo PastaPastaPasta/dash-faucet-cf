@@ -203,7 +203,9 @@ day's: each one counts against `DAILY_BUDGET_SATS`, and against
 `AUTH_DAILY_SATS` for its identity per UTC day. A signed-in person and their
 own keys share one allowance, so more keys buy nothing; each admin-minted key
 has its own. All of them together may take at most `AUTH_TOTAL_DAILY_SATS` of
-the day, so keys can never lock the public faucet out. An admin can give a
+the day. The public's floor is what codes and keys leave:
+`DAILY_BUDGET_SATS - CODE_DAILY_BUDGET_SATS - AUTH_TOTAL_DAILY_SATS` (50 tDASH
+on testnet). An admin can give a
 named key its own limit (see below). Google and GitHub sign-ins are separate
 identities with separate allowances.
 

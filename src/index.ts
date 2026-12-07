@@ -139,7 +139,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       keyMaxPerRequest: toDash(cfg.apiKeys.maxPerRequestSats),
       // Most one signed-in person (with their own keys) or one admin key may
       // take per UTC day, unless an admin set that key its own limit.
-      keyDailyLimit: toDash(cfg.apiKeys.dailySats),
+      keyDailyLimit: cfg.apiKeys.enabled ? toDash(cfg.apiKeys.dailySats) : null,
       // What a captcha buys: up to `turnstileAbove` any proof, up to
       // `publicMax` only Turnstile; beyond that a code or a signed-in account.
       amountLimits: {

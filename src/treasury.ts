@@ -219,13 +219,16 @@ interface ApiKeyRow {
   created_by: string | null;
   revoked_by: string | null;
   day_sats: number | null;
+  /** The key a rotation replaced, chained back to the first; null for the key itself. */
+  pool_id: string | null;
   /** Only present when the query joins `users`. */
   owner_email: string | null;
 }
 
 /**
- * Whose daily allowance a payout draws on: a key alone (`keyId`) when it is
- * admin-minted or has its own limit, else its owner's shared one.
+ * Whose daily allowance a payout draws on: a key alone (`keyId`, the first
+ * key of its rotations) when it is admin-minted or has its own limit, else
+ * its owner's shared one.
  */
 interface IdentityPool {
   owner: string | null;
@@ -235,7 +238,7 @@ interface IdentityPool {
 
 function keyPool(row: ApiKeyRow): IdentityPool {
   const alone = row.owner === null || row.day_sats !== null;
-  return { owner: row.owner, keyId: alone ? row.id : null, limitSats: row.day_sats ?? null };
+  return { owner: row.owner, keyId: alone ? (row.pool_id ?? row.id) : null, limitSats: row.day_sats ?? null };
 }
 
 function apiKeyInfo(row: ApiKeyRow): ApiKeyInfo {
@@ -1277,6 +1280,8 @@ export class Treasury extends DurableObject<Env> {
   ): Extract<PayoutResult, { ok: false }> | null {
     const cfg = this.config;
     const limitSats = pool.limitSats ?? cfg.apiKeys.dailySats;
+    const who = pool.keyId !== null ? "This key" : "This account";
+    const whose = pool.keyId !== null ? "This key's" : "This account's";
     const wholeDay = Math.min(cfg.dailyBudgetSats, cfg.apiKeys.totalDailySats);
     if (satoshis > wholeDay) {
       return {
@@ -1289,7 +1294,7 @@ export class Treasury extends DurableObject<Env> {
       return {
         ok: false,
         code: "bad_request",
-        detail: `This account may take at most ${toDash(limitSats)} DASH a day; ask for that much or less`,
+        detail: `${who} may take at most ${toDash(limitSats)} DASH a day; ask for that much or less`,
       };
     }
     const startOfDay = utcMidnight(now);
@@ -1301,13 +1306,13 @@ export class Treasury extends DurableObject<Env> {
         code: "budget_exhausted",
         detail:
           left > 0
-            ? `This account has ${toDash(left)} DASH left today; ask for that much or less`
-            : `This account's ${toDash(limitSats)} DASH for today is used up`,
+            ? `${who} has ${toDash(left)} DASH left today; ask for that much or less`
+            : `${whose} ${toDash(limitSats)} DASH for today is used up`,
         retryAfter,
       };
     }
-    // Keys and accounts together keep off part of the day, so they can never
-    // lock the public faucet out.
+    // Keys and accounts together take only their share of the day, so they
+    // cannot crowd the public out.
     if (this.authSatsSince(startOfDay) + satoshis > cfg.apiKeys.totalDailySats) {
       return {
         ok: false,
@@ -1327,11 +1332,7 @@ export class Treasury extends DurableObject<Env> {
     return null;
   }
 
-  /**
-   * What one identity has taken since `since`. A key with its own limit
-   * counts alone; otherwise an owner's signed-in payouts and keys share one
-   * allowance, so more keys never buy more.
-   */
+  /** What all keys and signed-in payouts together have taken since `since`. */
   private authSatsSince(since: number): number {
     const sum = (table: string) =>
       this.ctx.storage.sql
@@ -1340,13 +1341,21 @@ export class Treasury extends DurableObject<Env> {
     return sum("key_payouts") + sum("user_payouts");
   }
 
+  /**
+   * What one identity has taken since `since`. A key with its own limit
+   * counts alone; otherwise an owner's signed-in payouts and keys share one
+   * allowance, so more keys never buy more.
+   */
   private identitySatsSince(pool: IdentityPool, since: number): number {
     const sql = this.ctx.storage.sql;
     const sum = (query: string, ...args: (string | number)[]) =>
       sql.exec<{ total: number | null }>(query, ...args).toArray()[0]?.total ?? 0;
     if (pool.keyId !== null) {
+      // Every rotation of the key, so rotating never buys a fresh allowance.
       return sum(
-        `SELECT SUM(satoshis) AS total FROM key_payouts WHERE key_id = ? AND created_at >= ?`,
+        `SELECT SUM(p.satoshis) AS total FROM key_payouts p
+           JOIN api_keys k ON k.id = p.key_id
+          WHERE COALESCE(k.pool_id, k.id) = ? AND p.created_at >= ?`,
         pool.keyId,
         since,
       );
@@ -1634,11 +1643,11 @@ export class Treasury extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     let label = input.label ?? "API key";
-    let daySats: number | null = null;
+    let carried: { day_sats: number | null; pool_id: string } | null = null;
     if (input.replacing !== undefined) {
       const old = sql
-        .exec<{ label: string; day_sats: number | null }>(
-          `SELECT label, day_sats FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
+        .exec<{ id: string; label: string; day_sats: number | null; pool_id: string | null }>(
+          `SELECT id, label, day_sats, pool_id FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
              AND (expires_at IS NULL OR expires_at > ?)`,
           input.replacing,
           input.who.id,
@@ -1647,7 +1656,7 @@ export class Treasury extends DurableObject<Env> {
         .toArray()[0];
       if (!old) return { ok: false, reason: "not_found" };
       label = old.label;
-      daySats = old.day_sats ?? null;
+      carried = { day_sats: old.day_sats ?? null, pool_id: old.pool_id ?? old.id };
       sql.exec(
         `UPDATE api_keys SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
         now,
@@ -1674,10 +1683,16 @@ export class Treasury extends DurableObject<Env> {
       owner: input.who,
       expiresAt: input.ttlMs > 0 ? now + input.ttlMs : null,
     });
-    // A rotation keeps whatever limit an admin gave the key it replaces.
-    if (daySats !== null) {
-      sql.exec(`UPDATE api_keys SET day_sats = ? WHERE id = ?`, daySats, created.key.id);
-      created.key.dailyLimitSats = daySats;
+    // A rotation keeps the limit an admin gave the key it replaces, and what
+    // that key already took today.
+    if (carried) {
+      sql.exec(
+        `UPDATE api_keys SET day_sats = ?, pool_id = ? WHERE id = ?`,
+        carried.day_sats,
+        carried.pool_id,
+        created.key.id,
+      );
+      created.key.dailyLimitSats = carried.day_sats;
     }
     return { ok: true, ...created };
   }

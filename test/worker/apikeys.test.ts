@@ -168,16 +168,16 @@ describe("daily limits", () => {
     const { token } = await t.createApiKey({ label: "ci", tier: "trusted" });
     const apiKeyHash = hashApiKey(token);
     const big = await t.payout({ ...recipient(20), apiKeyHash, requestedSats: 30_000_000 });
-    expect(big).toMatchObject({ ok: false, code: "bad_request", detail: "This account may take at most 0.2 DASH a day; ask for that much or less" });
+    expect(big).toMatchObject({ ok: false, code: "bad_request", detail: "This key may take at most 0.2 DASH a day; ask for that much or less" });
     expect((await t.payout({ ...recipient(21), apiKeyHash, requestedSats: 15_000_000 })).ok).toBe(true);
     expect(await t.payout({ ...recipient(22), apiKeyHash })).toMatchObject({
       ok: false,
       code: "budget_exhausted",
-      detail: "This account has 0.05 DASH left today; ask for that much or less",
+      detail: "This key has 0.05 DASH left today; ask for that much or less",
     });
     expect((await t.payout({ ...recipient(22), apiKeyHash, requestedSats: 5_000_000 })).ok).toBe(true);
     const third = await t.payout({ ...recipient(23), apiKeyHash });
-    expect(third).toMatchObject({ ok: false, code: "budget_exhausted", detail: "This account's 0.2 DASH for today is used up" });
+    expect(third).toMatchObject({ ok: false, code: "budget_exhausted", detail: "This key's 0.2 DASH for today is used up" });
     if (third.ok || third.code !== "budget_exhausted") return;
     expect(third.retryAfter).toBeGreaterThan(0);
     expect(third.retryAfter).toBeLessThanOrEqual(86_400);
@@ -234,16 +234,27 @@ describe("daily limits", () => {
     });
   });
 
-  it("keep a key's own limit when its owner rotates it", async () => {
+  it("keep a key's own limit, and what it took today, when its owner rotates it", async () => {
     const t = await tight();
     const own = await t.issueOwnKey({ who: alice, label: "ci", maxActive: 5, ttlMs: 0 });
     if (!own.ok) throw new Error("issue failed");
-    await t.setKeyDailyLimit(own.key.id, 30_000_000);
-    const rotated = await t.issueOwnKey({ who: alice, maxActive: 5, ttlMs: 0, replacing: own.key.id });
-    if (!rotated.ok) throw new Error("rotate failed");
-    expect(rotated.key.dailyLimitSats).toBe(30_000_000);
-    const listed = (await t.listApiKeys(alice.id)).find((k) => k.id === rotated.key.id);
-    expect(listed?.dailyLimitSats).toBe(30_000_000);
+    await t.setKeyDailyLimit(own.key.id, 10_000_000);
+    expect((await t.payout({ ...recipient(37), apiKeyHash: hashApiKey(own.token) })).ok).toBe(true);
+    let current = own;
+    for (let i = 0; i < 2; i += 1) {
+      const rotated = await t.issueOwnKey({ who: alice, maxActive: 5, ttlMs: 0, replacing: current.key.id });
+      if (!rotated.ok) throw new Error("rotate failed");
+      expect(rotated.key.dailyLimitSats).toBe(10_000_000);
+      const listed = (await t.listApiKeys(alice.id)).find((k) => k.id === rotated.key.id);
+      expect(listed?.dailyLimitSats).toBe(10_000_000);
+      // A fresh key value, not a fresh allowance.
+      expect(await t.payout({ ...recipient(38 + i), apiKeyHash: hashApiKey(rotated.token) })).toMatchObject({
+        ok: false,
+        code: "budget_exhausted",
+        detail: "This key's 0.1 DASH for today is used up",
+      });
+      current = rotated;
+    }
   });
 
   it("stop key payouts at the day's budget the public already spent", async () => {
@@ -341,8 +352,8 @@ describe("HTTP", () => {
     const set = await patch(key.id, { dailyLimit: 0.3 });
     expect(set.status).toBe(200);
     expect(((await set.json()) as { key: { dailyLimitSats: number } }).key.dailyLimitSats).toBe(30_000_000);
-    // Up to the Worker's DAILY_BUDGET_SATS (0.45), never beyond.
-    for (const dailyLimit of [0, -1, "0.3", undefined, 0.46]) {
+    // Up to the Worker's AUTH_TOTAL_DAILY_SATS (0.3), never beyond.
+    for (const dailyLimit of [0, -1, "0.3", undefined, 0.31]) {
       const bad = await patch(key.id, { dailyLimit });
       expect(bad.status).toBe(400);
       expect(((await bad.json()) as { error: string }).error).toMatch(/^dailyLimit must be a number of DASH/);
