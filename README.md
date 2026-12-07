@@ -160,8 +160,10 @@ age, and never over less than a day. `runwayDays` is the balance divided by
 that rate, or `null` when nothing was spent. `reserveWarning` is `low_balance`
 under `MIN_BALANCE_SATS`, `low_runway` when fewer than `RUNWAY_WARN_DAYS`
 remain, and otherwise `null`. The cron logs the warning, the home page shows
-the runway, and the hourly `Watch faucet reserve` workflow fails, which emails
-the repository, while it is set.
+the runway, and the hourly `Watch faucet reserve` workflow fails while it is
+set. GitHub emails a failed scheduled run to whoever last changed its `cron`
+line, and pauses schedules in a repository with no activity for 60 days, so
+keep an eye on the Actions tab too.
 
 ### `POST /api/core-faucet`
 

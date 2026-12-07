@@ -83,7 +83,7 @@ async function resetStore(): Promise<void> {
   const stub = env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID));
   await runInDurableObject(stub, (_instance, state) => {
     for (const table of [
-      "claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log",
+      "claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log", "outflow_start",
       "api_keys", "key_payouts", "users", "codes", "code_redemptions", "user_payouts",
     ]) {
       state.storage.sql.exec(`DELETE FROM ${table}`);
@@ -518,7 +518,7 @@ describe("admin", () => {
     expect(code).toMatchObject({ code: "DASHCON-24", amountSats: 15_000_000, maxRedemptions: 2 });
 
     expect((await call(admin, "POST", "/api/admin/codes", {
-      kind: "event", code: "DASHCON24", label: "dup", amount: 1, maxRedemptions: 1,
+      kind: "event", code: "DASHCON24", label: "dup", amount: 0.1, maxRedemptions: 1,
     })).status).toBe(409);
 
     const redeem = (code: string, address: string, ip: string) =>
@@ -594,7 +594,7 @@ describe("admin", () => {
     expect(some.status).toBe(200);
     expect(some.body.amount).toBe(0.42);
 
-    // Codes count against DAILY_BUDGET_SATS (0.45): the code still has
+    // Here the codes' slice is the whole 0.45 day: the code still has
     // redemptions left, but the day does not.
     const full = await redeem(2, { turnstileToken: "ok" });
     expect(full.status).toBe(429);
@@ -627,10 +627,18 @@ describe("admin", () => {
       return { status: res.status, body: (await res.json()) as Record<string, any> };
     };
 
+    // A code larger than the slice could never pay, so it cannot be made.
+    const tooBig = await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "MEETUP-C", label: "C", amount: 0.46, maxRedemptions: 1,
+    });
+    expect(tooBig.status).toBe(400);
+    expect(tooBig.body.error).toMatch(/to 0\.45, the most codes may pay in a day/);
+
     expect((await redeem("MEETUP-A", 1)).status).toBe(200);
     // A different code, but the codes' shared 0.3 slice has only 0.1 left.
     const second = await redeem("MEETUP-B", 2);
     expect(second.status).toBe(429);
+    expect(second.body.detailMessage).toBe("Code redemptions are used up for today");
     expect((await redeem("MEETUP-B", 3)).body.error).toBe("Faucet daily budget exhausted");
     try {
       // A smaller ask fits what is left of the slice.
@@ -662,11 +670,36 @@ describe("admin", () => {
       }),
     });
     expect(pub.status).toBe(429);
+
+    // 0.1 public still fits (0.4 of 0.45). A 0.1 code then fits the codes'
+    // slice (0.4 of 0.45) but not the day, which public payouts share.
+    const fits = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.142" },
+      body: JSON.stringify({
+        address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(92), { version: "testnet" }),
+        amount: 0.1,
+        turnstileToken: "ok",
+      }),
+    });
+    expect(fits.status).toBe(200);
+    const day = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "CF-Connecting-IP": "203.0.113.143" },
+      body: JSON.stringify({
+        address: await DashKeys.pkhToAddr(new Uint8Array(20).fill(93), { version: "testnet" }),
+        code: "MEETUP-A",
+        amount: 0.1,
+        turnstileToken: "ok",
+      }),
+    });
+    expect(day.status).toBe(429);
+    expect(((await day.json()) as any).detailMessage).toBe("The faucet's daily budget is used up for today");
   });
 
   it("issues single-use vouchers in a batch", async () => {
     const admin = await adminCookie();
-    const batch = await call(admin, "POST", "/api/admin/codes", { kind: "voucher", count: 3, label: "meetup", amount: 10 });
+    const batch = await call(admin, "POST", "/api/admin/codes", { kind: "voucher", count: 3, label: "meetup", amount: 0.1 });
     expect(batch.status).toBe(201);
     expect(batch.body.codes).toHaveLength(3);
     for (const v of batch.body.codes) {

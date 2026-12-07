@@ -25,6 +25,10 @@ jobs:
           node --input-type=module -e '
             import fs from "node:fs";
             const s = JSON.parse(fs.readFileSync("status.json", "utf8"));
+            if (!["ok", "low_balance"].includes(s.status) || typeof s.balanceSats !== "number") {
+              console.log(`::error title=Faucet status unavailable::status ${s.status}: ${s.error ?? "no balance in the response"}`);
+              process.exit(1);
+            }
             const line = `balance ${s.balance} tDASH, ${(s.avgDailySpendSats ?? 0) / 1e8} tDASH/day over the past week, runway ${s.runwayDays ?? "n/a"} days`;
             if (s.reserveWarning) {
               console.log(`::error title=Faucet reserve ${s.reserveWarning}::${line}. Refill ${s.depositAddress}.`);

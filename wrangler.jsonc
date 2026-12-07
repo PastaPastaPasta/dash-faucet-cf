@@ -69,11 +69,12 @@
         // leaves fewer days than this.
         "RUNWAY_WARN_DAYS": "7",
         // People pick an amount in the UI. Up to 2 tDASH any captcha does;
-        // up to 50 only Turnstile (proof of work is just CPU); above 50 a
+        // up to 25 only Turnstile (proof of work is just CPU); above 25 a
         // code or a dash.org sign-in.
         "TURNSTILE_ABOVE_SATS": "200000000",
-        "PUBLIC_MAX_SATS": "5000000000",
-        // So a farm of fresh addresses behind one IP gets 25 a day...
+        "PUBLIC_MAX_SATS": "2500000000",
+        // So a farm of fresh addresses behind one IP gets 25 a day (this
+        // must be at least PUBLIC_MAX_SATS)...
         "IP_DAILY_SATS": "2500000000",
         // ...and asks above 2 together cannot take more than 200 of the 500.
         "LARGE_DAILY_BUDGET_SATS": "20000000000",

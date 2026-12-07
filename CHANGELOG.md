@@ -15,7 +15,7 @@
   - asks above 2 tDASH: 200 tDASH a day (was 600)
   - one IP: 25 tDASH a day (was 100)
   - proof of work alone: up to 2 tDASH (was 10)
-  - Turnstile: up to 50 tDASH (was 100)
+  - Turnstile: up to 25 tDASH (was 100)
 - `/api/status` reports `avgDailySpendSats`, `runwayDays` and
   `reserveWarning`. The home page shows the runway, and the hourly
   `Watch faucet reserve` workflow fails while a warning is set.

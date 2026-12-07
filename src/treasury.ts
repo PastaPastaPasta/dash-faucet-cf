@@ -446,6 +446,11 @@ export class Treasury extends DurableObject<Env> {
         created_at INTEGER NOT NULL,
         satoshis   INTEGER NOT NULL
       );
+      -- When outflow_log began; never pruned, so the window stays honest.
+      CREATE TABLE IF NOT EXISTS outflow_start (
+        id         INTEGER PRIMARY KEY CHECK (id = 1),
+        started_at INTEGER NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS budget (
         day      TEXT    PRIMARY KEY,
         satoshis INTEGER NOT NULL
@@ -771,6 +776,10 @@ export class Treasury extends DurableObject<Env> {
       now,
       built.totalIn - kept,
     );
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO outflow_start (id, started_at) VALUES (1, ?)`,
+      now,
+    );
     // Ours are never coinbases: spare the lookup when the change confirms.
     this.recordVerdict(built.txid, false, now);
     for (const out of built.ownOutputs) {
@@ -785,21 +794,25 @@ export class Treasury extends DurableObject<Env> {
   }
 
   /**
-   * Spend over the trailing window, and how much of the window it covers: a
-   * log younger than the window must not read as a slow week.
+   * Spend over the trailing window, and how much of the window it covers. A
+   * log younger than the window must not read as a slow week, and one older
+   * than it must not read as a busy few days just because quiet days hold no
+   * rows: the window runs from when logging began, not from the oldest row.
    */
   private outflow(now: number): Snapshot["outflow"] {
-    const row = this.ctx.storage.sql
-      .exec<{ total: number | null; oldest: number | null }>(
-        `SELECT SUM(satoshis) AS total, MIN(created_at) AS oldest
-           FROM outflow_log WHERE created_at > ?`,
+    const sql = this.ctx.storage.sql;
+    const total = sql
+      .exec<{ total: number | null }>(
+        `SELECT SUM(satoshis) AS total FROM outflow_log WHERE created_at > ?`,
         now - OUTFLOW_WINDOW_MS,
       )
-      .toArray()[0];
-    const oldest = row?.oldest ?? now;
+      .toArray()[0]?.total;
+    const started = sql
+      .exec<{ started_at: number }>(`SELECT started_at FROM outflow_start WHERE id = 1`)
+      .toArray()[0]?.started_at ?? now;
     return {
-      sats: row?.total ?? 0,
-      windowMs: Math.min(OUTFLOW_WINDOW_MS, Math.max(DAY_MS, now - oldest)),
+      sats: total ?? 0,
+      windowMs: Math.min(OUTFLOW_WINDOW_MS, Math.max(DAY_MS, now - started)),
     };
   }
 
@@ -901,16 +914,21 @@ export class Treasury extends DurableObject<Env> {
       // they draw on the global daily budget, and on a slice of it of their
       // own, which together bound what any code can take in a day.
       const startOfDay = utcMidnight(now);
-      const codesToday = codeSatsSince(sql, startOfDay);
-      if (
-        codesToday + satoshis > cfg.codeDailyBudgetSats ||
-        this.spentToday(day) + satoshis > cfg.dailyBudgetSats
-      ) {
+      const retryAfter = Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000));
+      if (codeSatsSince(sql, startOfDay) + satoshis > cfg.codeDailyBudgetSats) {
         return {
           ok: false,
           code: "budget_exhausted",
           detail: "Code redemptions are used up for today",
-          retryAfter: Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000)),
+          retryAfter,
+        };
+      }
+      if (this.spentToday(day) + satoshis > cfg.dailyBudgetSats) {
+        return {
+          ok: false,
+          code: "budget_exhausted",
+          detail: "The faucet's daily budget is used up for today",
+          retryAfter,
         };
       }
     } else {

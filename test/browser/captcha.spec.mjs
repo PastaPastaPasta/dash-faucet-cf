@@ -418,12 +418,12 @@ test("amounts above the public maximum ask for a sign-in or a code", async ({ pa
 
   await page.locator("#signInCodeBtn").click();
   await expect(page.locator("#codeInput")).toBeFocused();
-  await page.locator("#codeInput").fill("masternode");
+  await page.locator("#codeInput").fill("meetup-code");
   await expect(page.locator("#signInBox")).toBeHidden();
   await expect(page.locator("#coreFaucetBtn")).toHaveText("Get 500 tDASH");
   await page.locator("#coreFaucetBtn").click();
   await expect(page.locator("#coreFaucetCard")).toHaveClass(/success/);
-  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", amount: 500, code: "masternode" }]);
+  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", amount: 500, code: "meetup-code" }]);
 });
 
 test("a signed-in request skips the captcha and sends the CSRF token", async ({ page }) => {
@@ -450,12 +450,12 @@ test("a code refused for proof of work retries with Turnstile only", async ({ pa
   const requests = await openFaucet(page, { turnstile: "error-callback", amountLimits: LIMITS, responses: [
     { status: 400, json: { error: "Large amounts need the Turnstile captcha; proof of work is not enough", requiresTurnstile: true } },
   ] });
-  await fillCode(page, "masternode");
+  await fillCode(page, "meetup-code");
   await expect(page.locator("#coreFaucetBtn")).toHaveText("Redeem code");
   await page.locator("#coreFaucetBtn").click();
   await expect(page.locator("#coreErrorBox")).toContainText("needs the full captcha check");
   await expect(page.locator("#hardCapBox")).toBeHidden();
-  expect(requests).toEqual([{ address: ADDRESS, capToken: "pow-1", code: "masternode" }]);
+  expect(requests).toEqual([{ address: ADDRESS, capToken: "pow-1", code: "meetup-code" }]);
 
   await page.locator("#coreFaucetBtn").click();
   await expect(page.locator("#coreErrorBox")).toContainText("need this check");
@@ -471,11 +471,11 @@ test("a signed-in user redeeming a code goes through the captcha", async ({ page
     headers,
     me: { authenticated: true, user: { email: "dev@dash.org" }, csrf: "csrf-1", providers: ["google"], loginOrigin: origin },
   });
-  await fillCode(page, "masternode");
+  await fillCode(page, "meetup-code");
   await expect(page.locator("#coreFaucetBtn")).toHaveText("Redeem code");
   await page.locator("#coreFaucetBtn").click();
   await expect(page.locator("#coreFaucetCard")).toHaveClass(/success/);
-  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", code: "masternode" }]);
+  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", code: "meetup-code" }]);
   expect(headers[0]["x-csrf-token"]).toBeUndefined();
 });
 
@@ -745,11 +745,11 @@ test("Enter a code focuses the visible code field and unlocks the request", asyn
   await expect(page.locator("#coreFaucetBtn")).toBeDisabled();
   await page.locator("#signInCodeBtn").click();
   await expect(page.locator("#codeInput")).toBeFocused();
-  await page.keyboard.type("masternode");
+  await page.keyboard.type("meetup-code");
   await expect(page.locator("#coreFaucetBtn")).toBeEnabled();
   await page.locator("#coreFaucetBtn").click();
   await expect(page.locator("#coreFaucetCard")).toHaveClass(/success/);
-  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", amount: 500, code: "masternode" }]);
+  expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", amount: 500, code: "meetup-code" }]);
 });
 
 test("the API key card shows only when keys and sign-in are available", async ({ page }) => {

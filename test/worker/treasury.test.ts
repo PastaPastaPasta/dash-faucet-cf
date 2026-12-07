@@ -115,17 +115,30 @@ describe("payout", () => {
     expect(young.windowMs).toBe(86_400_000);
 
     const DAY = 86_400_000;
-    await runInDurableObject(t, (_instance, state) => {
-      const rows = state.storage.sql.exec<{ rowid: number }>(`SELECT rowid FROM outflow_log ORDER BY rowid`).toArray();
-      state.storage.sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - 3 * DAY, rows[0].rowid);
-      state.storage.sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - 8 * DAY, rows[1].rowid);
-    });
+    const age = (rowDays: [number, number], startedDays: number) =>
+      runInDurableObject(t, (_instance, state) => {
+        const sql = state.storage.sql;
+        const rows = sql.exec<{ rowid: number }>(`SELECT rowid FROM outflow_log ORDER BY rowid`).toArray();
+        rows.forEach((row, i) =>
+          sql.exec(`UPDATE outflow_log SET created_at = ? WHERE rowid = ?`, Date.now() - rowDays[i] * DAY, row.rowid),
+        );
+        sql.exec(`UPDATE outflow_start SET started_at = ?`, Date.now() - startedDays * DAY);
+      });
+
+    // Logging began 3 days ago: two payouts over 3 days.
+    await age([3, 2], 3);
+    const young3 = (await t.snapshot()).outflow;
+    expect(young3.sats).toBeGreaterThan(2 * PAYOUT);
+    expect(young3.windowMs).toBeGreaterThanOrEqual(3 * DAY);
+    expect(young3.windowMs).toBeLessThan(3 * DAY + 60_000);
+
+    // A month of logging, the 8-day-old payout aged out, and the week's only
+    // spend 3 days ago: that is one payout over a week, not over 3 days.
+    await age([8, 3], 30);
     const aged = (await t.snapshot()).outflow;
-    // The 8-day-old payout fell out of the week; the 3-day-old one sets the window.
     expect(aged.sats).toBeGreaterThan(PAYOUT);
     expect(aged.sats).toBeLessThan(PAYOUT + 10_000);
-    expect(aged.windowMs).toBeGreaterThanOrEqual(3 * DAY);
-    expect(aged.windowMs).toBeLessThan(3 * DAY + 60_000);
+    expect(aged.windowMs).toBe(7 * DAY);
   });
 
   it("serialises concurrent payouts onto distinct coins", async () => {

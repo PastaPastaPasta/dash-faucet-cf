@@ -16,7 +16,7 @@ function address(n: number): Promise<string> {
 beforeEach(async () => {
   const stub = env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID));
   await runInDurableObject(stub, (_instance, state) => {
-    for (const table of ["claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log"]) {
+    for (const table of ["claims", "ip_hits", "spent", "pending", "budget", "used_cap", "outflow_log", "outflow_start"]) {
       state.storage.sql.exec(`DELETE FROM ${table}`);
     }
   });
