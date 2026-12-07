@@ -121,6 +121,10 @@ export function migrateAccounts(
   // Who minted or revoked a key: an owner (self-serve) or an admin identity.
   if (!keyColumns.has("created_by")) sql.exec(`ALTER TABLE api_keys ADD COLUMN created_by TEXT`);
   if (!keyColumns.has("revoked_by")) sql.exec(`ALTER TABLE api_keys ADD COLUMN revoked_by TEXT`);
+  // An admin's per-key daily limit in sats; null means the identity's default.
+  if (!keyColumns.has("day_sats")) sql.exec(`ALTER TABLE api_keys ADD COLUMN day_sats INTEGER`);
+  // The first key of a rotation chain, so a key's own allowance survives rotating it.
+  if (!keyColumns.has("pool_id")) sql.exec(`ALTER TABLE api_keys ADD COLUMN pool_id TEXT`);
   const codeColumns = new Set(
     sql
       .exec<{ name: string }>(`PRAGMA table_info(codes)`)

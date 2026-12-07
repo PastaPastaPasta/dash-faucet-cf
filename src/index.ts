@@ -137,12 +137,17 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       // Where people sign in for their own API key; null when login is off.
       accountUrl: cfg.auth.origin ? `${cfg.auth.origin}/keys` : null,
       keyMaxPerRequest: toDash(cfg.apiKeys.maxPerRequestSats),
+      // Most one signed-in person (with their own keys) or one admin key may
+      // take per UTC day, unless an admin set that key its own limit.
+      keyDailyLimit: cfg.apiKeys.enabled ? toDash(cfg.apiKeys.dailySats) : null,
       // What a captcha buys: up to `turnstileAbove` any proof, up to
       // `publicMax` only Turnstile; beyond that a code or a signed-in account.
       amountLimits: {
         turnstileAbove: toDash(cfg.amounts.turnstileAboveSats),
         publicMax: toDash(cfg.amounts.publicMaxSats),
-        signedInMax: cfg.auth.origin ? toDash(cfg.apiKeys.maxPerRequestSats) : null,
+        signedInMax: cfg.auth.origin
+          ? toDash(Math.min(cfg.apiKeys.maxPerRequestSats, cfg.apiKeys.dailySats))
+          : null,
         perIpDaily: cfg.amounts.ipDailySats ? toDash(cfg.amounts.ipDailySats) : null,
       },
       mnCollateralAmount: toDash(MN_COLLATERAL_SATS),

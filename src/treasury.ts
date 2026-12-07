@@ -183,6 +183,8 @@ export interface ApiKeyInfo {
   revokedBy: string | null;
   /** Payouts allowed per rolling 24 h; null means unlimited. */
   perDay: number | null;
+  /** An admin's daily limit for this key alone, in sats; null means the default. */
+  dailyLimitSats: number | null;
   createdAt: number;
   revokedAt: number | null;
   lastUsedAt: number | null;
@@ -216,8 +218,32 @@ interface ApiKeyRow {
   expires_at: number | null;
   created_by: string | null;
   revoked_by: string | null;
+  day_sats: number | null;
+  /** The first key of its rotation chain; null on that first key. */
+  pool_id: string | null;
   /** Only present when the query joins `users`. */
   owner_email: string | null;
+}
+
+/**
+ * Whose daily allowance a payout draws on: a key alone (`keyId`, the first
+ * key of its rotations) when it is admin-minted or has its own limit, else
+ * its owner's shared one.
+ */
+interface IdentityPool {
+  owner: string | null;
+  keyId: string | null;
+  limitSats: number | null;
+}
+
+/** How `key_payouts.pool` names an allowance. */
+function poolName(pool: IdentityPool): string {
+  return pool.keyId !== null ? `key:${pool.keyId}` : `user:${pool.owner ?? ""}`;
+}
+
+function keyPool(row: ApiKeyRow): IdentityPool {
+  const alone = row.owner === null || row.day_sats !== null;
+  return { owner: row.owner, keyId: alone ? (row.pool_id ?? row.id) : null, limitSats: row.day_sats ?? null };
 }
 
 function apiKeyInfo(row: ApiKeyRow): ApiKeyInfo {
@@ -231,6 +257,7 @@ function apiKeyInfo(row: ApiKeyRow): ApiKeyInfo {
     createdBy: row.created_by,
     revokedBy: row.revoked_by,
     perDay: row.per_day,
+    dailyLimitSats: row.day_sats ?? null,
     createdAt: row.created_at,
     revokedAt: row.revoked_at,
     lastUsedAt: row.last_used_at,
@@ -518,6 +545,8 @@ export class Treasury extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS user_payouts_lookup ON user_payouts (user_id, created_at);
+      CREATE INDEX IF NOT EXISTS user_payouts_created ON user_payouts (created_at);
+      CREATE INDEX IF NOT EXISTS key_payouts_created ON key_payouts (created_at);
       -- Coin sizes payouts asked for and that only a merge can provide.
       CREATE TABLE IF NOT EXISTS merge_demand (
         satoshis   INTEGER NOT NULL,
@@ -550,6 +579,27 @@ export class Treasury extends DurableObject<Env> {
       selfServeKeysExpire: this.config.auth.keyTtlMs > 0,
       adminKeyTtlMs: this.config.auth.adminKeyTtlMs,
     });
+    // Which daily allowance a key payout drew on, fixed when it is made, so
+    // changing a key's limit later never moves what it already took.
+    const payoutColumns = new Set(
+      this.ctx.storage.sql
+        .exec<{ name: string }>(`PRAGMA table_info(key_payouts)`)
+        .toArray()
+        .map((row) => row.name),
+    );
+    if (!payoutColumns.has("pool")) {
+      this.ctx.storage.sql.exec(`ALTER TABLE key_payouts ADD COLUMN pool TEXT`);
+      this.ctx.storage.sql.exec(
+        `UPDATE key_payouts SET pool = (
+           SELECT CASE WHEN k.owner IS NULL OR k.day_sats IS NOT NULL
+                       THEN 'key:' || COALESCE(k.pool_id, k.id)
+                       ELSE 'user:' || k.owner END
+             FROM api_keys k WHERE k.id = key_payouts.key_id)`,
+      );
+    }
+    this.ctx.storage.sql.exec(
+      `CREATE INDEX IF NOT EXISTS key_payouts_pool ON key_payouts (pool, created_at)`,
+    );
   }
 
   /**
@@ -890,6 +940,8 @@ export class Treasury extends DurableObject<Env> {
       if (!auth.ok) return auth;
       apiKey = auth.key;
       satoshis = auth.satoshis;
+      const limit = this.checkIdentityLimits(keyPool(apiKey), satoshis, now, day);
+      if (limit) return limit;
     } else if (user) {
       if (!cfg.apiKeys.enabled) return { ok: false, code: "unauthorized" };
       if (satoshis > cfg.apiKeys.maxPerRequestSats) {
@@ -899,6 +951,8 @@ export class Treasury extends DurableObject<Env> {
           detail: `amount may be at most ${toDash(cfg.apiKeys.maxPerRequestSats)} DASH per request`,
         };
       }
+      const limit = this.checkIdentityLimits({ owner: user.id, keyId: null, limitSats: null }, satoshis, now, day);
+      if (limit) return limit;
     } else if (input.codeKey !== undefined) {
       // Decided inside the payout lock, so two people racing for a code's
       // last redemption cannot both get it.
@@ -1136,6 +1190,7 @@ export class Treasury extends DurableObject<Env> {
       // The transaction may be live. Charge the key as if it were, so an mn
       // key's retry cannot collect a second collateral, and so the audit log
       // shows a payout that may have landed.
+      if ((apiKey || user) && outcome.uncertain) this.addToBudget(day, satoshis);
       if (apiKey && outcome.uncertain) this.recordKeyPayout(apiKey, built, input.address, satoshis, now);
       // Same for a code: a retry must not redeem it twice.
       if (code && outcome.uncertain) {
@@ -1152,12 +1207,13 @@ export class Treasury extends DurableObject<Env> {
     // 4. Commit. Everything below is local bookkeeping for an accepted tx.
     this.recordSpend(built, now);
     if (apiKey) {
-      // Key payouts sit outside the public ledgers on purpose: they neither
-      // consume an address's daily claim nor an IP's allowance nor the public
-      // daily budget, so trusted use can never lock the public out.
+      // Keys and signed-in people stay out of the per-address and per-IP
+      // ledgers, but not out of the day's budget.
       this.recordKeyPayout(apiKey, built, input.address, satoshis, now);
+      this.addToBudget(day, satoshis);
     } else if (user) {
       this.recordUserPayout(user, built, input.address, satoshis, now);
+      this.addToBudget(day, satoshis);
     } else if (code) {
       // Codes stay out of the per-address and per-IP ledgers, but not out of
       // the day's budget.
@@ -1238,6 +1294,106 @@ export class Treasury extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The per-identity limit and the global daily budget for a key or a
+   * signed-in payout. Checked inside the payout lock, like everything it reads.
+   */
+  private checkIdentityLimits(
+    pool: IdentityPool,
+    satoshis: number,
+    now: number,
+    day: string,
+  ): Extract<PayoutResult, { ok: false }> | null {
+    const cfg = this.config;
+    const limitSats = pool.limitSats ?? cfg.apiKeys.dailySats;
+    const who = pool.keyId !== null ? "This key" : "This account";
+    const whose = pool.keyId !== null ? "This key's" : "This account's";
+    const wholeDay = cfg.apiKeys.totalDailySats;
+    if (satoshis > wholeDay) {
+      return {
+        ok: false,
+        code: "bad_request",
+        detail: `${toDash(satoshis)} DASH is more than the faucet pays keys and accounts in a whole day (${toDash(wholeDay)} DASH)`,
+      };
+    }
+    if (satoshis > limitSats) {
+      return {
+        ok: false,
+        code: "bad_request",
+        detail: `${who} may take at most ${toDash(limitSats)} DASH a day; ask for that much or less`,
+      };
+    }
+    const startOfDay = utcMidnight(now);
+    const retryAfter = Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000));
+    const left = limitSats - this.identitySatsSince(pool, startOfDay);
+    if (satoshis > left) {
+      return {
+        ok: false,
+        code: "budget_exhausted",
+        detail:
+          left > 0
+            ? `${who} has ${toDash(left)} DASH left today; ask for that much or less`
+            : `${whose} ${toDash(limitSats)} DASH for today is used up`,
+        retryAfter,
+      };
+    }
+    // Keys and accounts together take only their share of the day, so they
+    // cannot crowd the public out.
+    if (this.authSatsSince(startOfDay) + satoshis > cfg.apiKeys.totalDailySats) {
+      return {
+        ok: false,
+        code: "budget_exhausted",
+        detail: "Keys and accounts have used up their share of today's budget",
+        retryAfter,
+      };
+    }
+    if (this.spentToday(day) + satoshis > cfg.dailyBudgetSats) {
+      return {
+        ok: false,
+        code: "budget_exhausted",
+        detail: "The faucet's daily budget is used up for today",
+        retryAfter,
+      };
+    }
+    return null;
+  }
+
+  /** What all keys and signed-in payouts together have taken since `since`. */
+  private authSatsSince(since: number): number {
+    const sum = (table: string) =>
+      this.ctx.storage.sql
+        .exec<{ total: number | null }>(`SELECT SUM(satoshis) AS total FROM ${table} WHERE created_at >= ?`, since)
+        .toArray()[0]?.total ?? 0;
+    return sum("key_payouts") + sum("user_payouts");
+  }
+
+  /**
+   * What one identity has taken since `since`. A key with its own limit
+   * counts alone; otherwise an owner's signed-in payouts and keys share one
+   * allowance, so more keys never buy more.
+   */
+  private identitySatsSince(pool: IdentityPool, since: number): number {
+    const sql = this.ctx.storage.sql;
+    const sum = (query: string, ...args: (string | number)[]) =>
+      sql.exec<{ total: number | null }>(query, ...args).toArray()[0]?.total ?? 0;
+    // A key's own pool is named after the first key of its rotations, so
+    // rotating never buys a fresh allowance.
+    const keyed = sum(
+      `SELECT SUM(satoshis) AS total FROM key_payouts WHERE pool = ? AND created_at >= ?`,
+      poolName(pool),
+      since,
+    );
+    if (pool.keyId !== null) return keyed;
+    return (
+      keyed +
+      sum(
+        `SELECT SUM(satoshis) AS total FROM user_payouts WHERE user_id = ? AND created_at >= ?`,
+        pool.owner ?? "",
+        since,
+      )
+    );
+  }
+
   private recordKeyPayout(
     key: ApiKeyRow,
     built: BuiltTx,
@@ -1247,13 +1403,14 @@ export class Treasury extends DurableObject<Env> {
   ): void {
     const sql = this.ctx.storage.sql;
     sql.exec(
-      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
+      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at, pool)
+       VALUES (?, ?, ?, ?, ?, ?)`,
       key.id,
       built.txid,
       address,
       satoshis,
       now,
+      poolName(keyPool(key)),
     );
     sql.exec(
       `UPDATE api_keys SET last_used_at = ?, payouts = payouts + 1,
@@ -1411,6 +1568,7 @@ export class Treasury extends DurableObject<Env> {
         createdBy,
         revokedBy: null,
         perDay,
+        dailyLimitSats: null,
         createdAt: now,
         revokedAt: null,
         lastUsedAt: null,
@@ -1433,6 +1591,32 @@ export class Treasury extends DurableObject<Env> {
       )
       .toArray()
       .map(apiKeyInfo);
+  }
+
+  /**
+   * Give an active key its own daily limit in sats, or `null` to return it to
+   * its identity's default. Returns the key, or null when no active key has
+   * that id.
+   */
+  async setKeyDailyLimit(id: string, limitSats: number | null): Promise<ApiKeyInfo | null> {
+    const sql = this.ctx.storage.sql;
+    const now = Date.now();
+    const changed = sql.exec(
+      `UPDATE api_keys SET day_sats = ? WHERE id = ? AND revoked_at IS NULL
+         AND (expires_at IS NULL OR expires_at > ?)`,
+      limitSats,
+      id,
+      now,
+    ).rowsWritten;
+    if (changed === 0) return null;
+    const row = sql
+      .exec<ApiKeyRow>(
+        `SELECT k.*, u.email AS owner_email FROM api_keys k
+           LEFT JOIN users u ON u.id = k.owner WHERE k.id = ?`,
+        id,
+      )
+      .toArray()[0];
+    return row ? apiKeyInfo(row) : null;
   }
 
   /**
@@ -1477,10 +1661,11 @@ export class Treasury extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     let label = input.label ?? "API key";
+    let carried: { day_sats: number | null; pool_id: string } | null = null;
     if (input.replacing !== undefined) {
       const old = sql
-        .exec<{ label: string }>(
-          `SELECT label FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
+        .exec<{ id: string; label: string; day_sats: number | null; pool_id: string | null }>(
+          `SELECT id, label, day_sats, pool_id FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
              AND (expires_at IS NULL OR expires_at > ?)`,
           input.replacing,
           input.who.id,
@@ -1489,6 +1674,7 @@ export class Treasury extends DurableObject<Env> {
         .toArray()[0];
       if (!old) return { ok: false, reason: "not_found" };
       label = old.label;
+      carried = { day_sats: old.day_sats ?? null, pool_id: old.pool_id ?? old.id };
       sql.exec(
         `UPDATE api_keys SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
         now,
@@ -1515,6 +1701,17 @@ export class Treasury extends DurableObject<Env> {
       owner: input.who,
       expiresAt: input.ttlMs > 0 ? now + input.ttlMs : null,
     });
+    // A rotation keeps the limit an admin gave the key it replaces, and what
+    // that key already took today.
+    if (carried) {
+      sql.exec(
+        `UPDATE api_keys SET day_sats = ?, pool_id = ? WHERE id = ?`,
+        carried.day_sats,
+        carried.pool_id,
+        created.key.id,
+      );
+      created.key.dailyLimitSats = carried.day_sats;
+    }
     return { ok: true, ...created };
   }
 

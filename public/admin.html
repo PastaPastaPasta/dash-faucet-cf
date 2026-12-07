@@ -100,12 +100,12 @@
               <label class="field dh-field">Type
                 <select class="dh-select" id="mintTier">
                   <option value="mn">Masternode collateral (1000 tDASH)</option>
-                  <option value="trusted">Unlimited (any amount)</option>
+                  <option value="trusted">Trusted (any amount, within its daily limit)</option>
                 </select>
               </label>
               <label class="field dh-field">Requests per day
                 <input id="mintPerDay" type="number" min="1" step="1" placeholder="Default" class="dh-input">
-                <span class="dh-field__help">Masternode keys default to 1; unlimited keys to no cap.</span>
+                <span class="dh-field__help">Masternode keys default to 1; trusted keys to no count cap. Every key also has a daily tDASH limit.</span>
               </label>
             </div>
             <div class="form-actions"><button type="submit" class="dh-btn dh-btn--primary">Mint key</button></div>

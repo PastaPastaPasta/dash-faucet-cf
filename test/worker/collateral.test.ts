@@ -2,6 +2,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { beforeEach, describe, expect, it } from "vitest";
 import { hashApiKey } from "../../src/apikeys";
 import { FakeChain, parseTx } from "./fakechain";
+import { ROOMY, setDailyLimits } from "./limits";
 import { FAUCET_SCRIPT_TESTNET, RECIPIENT } from "../fixtures";
 
 const chain = new FakeChain();
@@ -23,7 +24,7 @@ function mineLast(): Promise<void> {
  * are real timers a few seconds out; taking each one keeps them from firing
  * into the middle of a test, which then runs the follow-up itself.
  */
-function takeAlarm(t: ReturnType<typeof treasury>): Promise<number | null> {
+function takeAlarm(t: Awaited<ReturnType<typeof treasury>>): Promise<number | null> {
   return runInDurableObject(t, async (_, state) => {
     const due = await state.storage.getAlarm();
     await state.storage.deleteAlarm();
@@ -32,16 +33,19 @@ function takeAlarm(t: ReturnType<typeof treasury>): Promise<number | null> {
 }
 
 /** Do what a booked follow-up would, then take whatever it books in turn. */
-async function followUp(t: ReturnType<typeof treasury>) {
+async function followUp(t: Awaited<ReturnType<typeof treasury>>) {
   const result = await t.maintain();
   await takeAlarm(t);
   return result;
 }
 
 let seq = 0;
-function treasury() {
+/** A fresh Treasury with no daily ceiling in the way of large key payouts. */
+async function treasury() {
   seq += 1;
-  return env.TREASURY.get(env.TREASURY.idFromName(`collateral-${seq}-${Math.random()}`));
+  const stub = env.TREASURY.get(env.TREASURY.idFromName(`collateral-${seq}-${Math.random()}`));
+  await setDailyLimits(stub, ROOMY);
+  return stub;
 }
 
 /** Deep coins, so none of them needs a coinbase lookup. */
@@ -65,7 +69,7 @@ beforeEach(() => {
 describe("collateral coin", () => {
   it("grows from small coins one bounded slice per block, then funds an mn payout alone", async () => {
     chain.coins = [...coins(4, POOL), ...coins(60, 20 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
 
     let passes = 0;
     for (;;) {
@@ -100,7 +104,7 @@ describe("collateral coin", () => {
 
   it("leaves the pool coins it keeps for payouts alone", async () => {
     chain.coins = [...coins(4, POOL), ...coins(60, 20 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     await t.maintain();
     const poolTxids = new Set(coins(4, POOL).map((c) => c.txid));
     const spent = inputsOf(chain.lastBroadcast);
@@ -115,7 +119,7 @@ describe("collateral coin", () => {
   it("does nothing when the small coins could never reach a collateral", async () => {
     // Five loose coins: few enough that tidying leaves them alone too.
     chain.coins = [...coins(4, POOL), ...coins(5, 20 * COIN, 100)];
-    const result = await treasury().maintain();
+    const result = await (await treasury()).maintain();
     expect(result.action).toBe("none");
     expect(chain.broadcastAttempts).toHaveLength(0);
   });
@@ -123,7 +127,7 @@ describe("collateral coin", () => {
   it("refills the pool from a small coin rather than splitting a collateral coin", async () => {
     const collateral = { txid: "c".repeat(64), vout: 0, satoshis: 1002 * COIN, height: 10 };
     chain.coins = [collateral, ...coins(1, 3 * COIN)];
-    const result = await treasury().maintain();
+    const result = await (await treasury()).maintain();
     expect(result.action).toBe("split");
     expect(inputsOf(chain.lastBroadcast)).not.toContain(collateral.txid);
   });
@@ -133,7 +137,7 @@ describe("collateral coin", () => {
     // whenever there were few pool-size coins, so consolidation stalled.
     const grown = { txid: "9".repeat(64), vout: 0, satoshis: 990 * COIN, height: 10 };
     chain.coins = [...coins(3, POOL), grown, ...coins(100, 15_000_000, 200)];
-    const t = treasury();
+    const t = await treasury();
     const result = await t.maintain();
     expect(result.action).toBe("consolidate");
     expect(inputsOf(chain.lastBroadcast)).toContain(grown.txid);
@@ -142,7 +146,7 @@ describe("collateral coin", () => {
   it("spends a collateral coin on an ordinary payout only when nothing else covers it", async () => {
     const collateral = { txid: "c".repeat(64), vout: 0, satoshis: 1002 * COIN, height: 10 };
     chain.coins = [collateral, ...coins(10, 20 * COIN)];
-    const t = treasury();
+    const t = await treasury();
     const { token } = await t.createApiKey({ label: "dcg", tier: "trusted" });
     const pay = (n: number, requestedSats: number) =>
       t.payout({
@@ -163,7 +167,7 @@ describe("collateral coin", () => {
 });
 
 describe("real-time merging", () => {
-  async function keyFor(t: ReturnType<typeof treasury>, tier: "mn" | "trusted") {
+  async function keyFor(t: Awaited<ReturnType<typeof treasury>>, tier: "mn" | "trusted") {
     const { token } = await t.createApiKey({ label: tier, tier });
     return hashApiKey(token);
   }
@@ -176,7 +180,7 @@ describe("real-time merging", () => {
 
   it("pays an mn key from many confirmed coins when no collateral coin exists", async () => {
     chain.coins = [...coins(4, POOL), ...coins(5, 210 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     const paid = await t.payout({ ...to(1), apiKeyHash: await keyFor(t, "mn") });
     await takeAlarm(t);
     expect(paid.ok && paid.satoshis).toBe(1000 * COIN);
@@ -189,7 +193,7 @@ describe("real-time merging", () => {
 
   it("rebuilds the collateral coin right after a payout spends it", async () => {
     chain.coins = [collateral, ...coins(4, POOL), ...coins(5, 250 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     const paid = await t.payout({ ...to(2), apiKeyHash: await keyFor(t, "mn") });
     expect(paid.ok).toBe(true);
     // Booked within seconds, not at the next cron.
@@ -209,7 +213,7 @@ describe("real-time merging", () => {
 
   it("answers fragmented while coins confirm, then merges them as soon as they do", async () => {
     chain.coins = [...coins(4, POOL), ...coins(2, 600 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
 
     // Leaves 600 confirmed and ~500 of unconfirmed change.
     const trusted = await t.payout({ ...to(3), apiKeyHash: await keyFor(t, "trusted"), requestedSats: 100 * COIN });
@@ -247,7 +251,7 @@ describe("real-time merging", () => {
 
   it("merges toward a large trusted amount without touching the collateral coin", async () => {
     chain.coins = [collateral, ...coins(4, POOL), ...coins(12, 150 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     const trusted = await keyFor(t, "trusted");
 
     // 1700 tDASH takes 12 coins; MAX_PAYOUT_INPUTS is 5.
@@ -277,7 +281,7 @@ describe("real-time merging", () => {
 
   it("promises no retry for an amount no merge can reach, and still builds a collateral coin", async () => {
     chain.coins = [...coins(4, POOL), ...coins(12, 150 * COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     // 1799.5 tDASH asks for a 1800.5 coin; only 1800 is outside the pool.
     const early = await t.payout({ ...to(7), apiKeyHash: await keyFor(t, "trusted"), requestedSats: 1799.5 * COIN });
     await takeAlarm(t);
@@ -296,7 +300,7 @@ describe("real-time merging", () => {
 
   it("stops looking when confirmed coins fall short only by the fee", async () => {
     chain.coins = [...coins(4, POOL), ...coins(1, 600 * COIN, 100), ...coins(1, 401 * COIN + 100, 200)];
-    const t = treasury();
+    const t = await treasury();
     const result = await t.maintain();
     expect(result.action).toBe("none");
     expect(chain.broadcastAttempts).toHaveLength(0);
@@ -305,7 +309,7 @@ describe("real-time merging", () => {
 
   it("books nothing for a public payout that leaves the collateral coin alone", async () => {
     chain.coins = [collateral, ...coins(4, POOL)];
-    const t = treasury();
+    const t = await treasury();
     expect((await t.payout(to(5))).ok).toBe(true);
     expect(inputsOf(chain.lastBroadcast)).not.toContain(collateral.txid);
     expect(await takeAlarm(t)).toBeNull();
@@ -318,7 +322,7 @@ describe("tidying", () => {
   it("merges loose coins, smallest first, once more than five have confirmed", async () => {
     // The pool and the collateral coin are kept; 8 loose coins are not.
     chain.coins = [collateral, ...coins(4, POOL), ...coins(7, COIN, 100), ...coins(1, 300 * COIN, 200)];
-    const t = treasury();
+    const t = await treasury();
     expect((await followUp(t)).action).toBe("consolidate");
     const merged = inputsOf(chain.lastBroadcast);
     // MAX_PAYOUT_INPUTS is 5: the five smallest, never a kept coin.
@@ -336,7 +340,7 @@ describe("tidying", () => {
   it("leaves a coin of collateral size whole while tidying", async () => {
     const reserve = { txid: "d".repeat(64), vout: 0, satoshis: 1500 * COIN, height: 10 };
     chain.coins = [collateral, reserve, ...coins(4, POOL), ...coins(6, COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     expect((await followUp(t)).action).toBe("consolidate");
     const merged = inputsOf(chain.lastBroadcast);
     expect(merged).toHaveLength(5);
@@ -346,7 +350,7 @@ describe("tidying", () => {
 
   it("leaves five loose coins alone", async () => {
     chain.coins = [collateral, ...coins(4, POOL), ...coins(5, COIN, 100)];
-    const t = treasury();
+    const t = await treasury();
     expect((await followUp(t)).action).toBe("none");
     expect(chain.broadcastAttempts).toHaveLength(0);
   });
@@ -354,7 +358,7 @@ describe("tidying", () => {
   it("merges small coins when none can refill the pool, then splits the result", async () => {
     // No pool coin (POOL_MIN is 2) and nothing big enough to split.
     chain.coins = [collateral, ...coins(10, 15_000_000, 100)];
-    const t = treasury();
+    const t = await treasury();
     expect((await followUp(t)).action).toBe("consolidate");
     expect(inputsOf(chain.lastBroadcast)).not.toContain(collateral.txid);
     expect((await followUp(t)).action).toBe("split");
