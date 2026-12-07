@@ -154,6 +154,7 @@ async function handleMe(request: Request, cfg: FaucetConfig, env: Env, path: str
       keyTtlDays: Math.round(auth.keyTtlMs / 86_400_000),
       maxKeys: auth.maxKeysPerUser,
       keyMaxPerRequest: toDash(cfg.apiKeys.maxPerRequestSats),
+      dailyLimit: toDash(cfg.apiKeys.dailySats),
     };
     if (!session) return noStore({ authenticated: false, ...base });
     return noStore({
@@ -270,7 +271,11 @@ async function handleAdmin(request: Request, cfg: FaucetConfig, env: Env, path: 
   return errorJson(404, "Not found");
 }
 
-/** Mint (POST), list (GET) and revoke (DELETE …/<id>) any API key. Minted keys expire after `ADMIN_KEY_TTL_DAYS`. */
+/**
+ * Mint (POST), list (GET), set a daily limit (PATCH …/<id> `{dailyLimit}`, DASH
+ * or null) and revoke (DELETE …/<id>) any API key. Minted keys expire after
+ * `ADMIN_KEY_TTL_DAYS`.
+ */
 async function handleAdminKeys(
   request: Request,
   cfg: FaucetConfig,
@@ -306,6 +311,14 @@ async function handleAdminKeys(
   }
 
   const revoke = /^\/api\/admin\/keys\/([0-9a-f]{12})$/.exec(path);
+  if (revoke && request.method === "PATCH") {
+    const body = await readJsonObject(request);
+    if (body instanceof Response) return body;
+    const limit = keyDailyLimit(body.dailyLimit, cfg);
+    if (limit === undefined) return errorJson(400, keyDailyLimitRule(cfg));
+    const key = await store.setKeyDailyLimit(revoke[1], limit);
+    return key ? noStore({ key }) : errorJson(404, "No active key with that id");
+  }
   if (revoke && request.method === "DELETE") {
     return (await store.revokeApiKey(revoke[1], undefined, actor))
       ? noStore({ revoked: revoke[1] })
@@ -323,6 +336,17 @@ function parseExpiry(value: unknown, now: number): number | null | undefined {
 
 function parseMaxRedemptions(value: unknown): number | undefined {
   return isIntInRange(value, 1, MAX_REDEMPTIONS) ? value : undefined;
+}
+
+/** A key's own daily limit: DASH up to the faucet's daily budget, or null for the default. */
+function keyDailyLimit(value: unknown, cfg: FaucetConfig): number | null | undefined {
+  if (value === null) return null;
+  const sats = parseAmountSats(value);
+  return sats !== undefined && sats <= cfg.dailyBudgetSats ? sats : undefined;
+}
+
+function keyDailyLimitRule(cfg: FaucetConfig): string {
+  return `dailyLimit must be a number of DASH from 0.001 to ${toDash(cfg.dailyBudgetSats)}, the faucet's daily budget, or null for the default ${toDash(cfg.apiKeys.dailySats)}`;
 }
 
 /** A code worth more than the codes' daily slice could never be redeemed. */

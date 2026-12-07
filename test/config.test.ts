@@ -177,6 +177,12 @@ describe("API keys", () => {
     expect(cfg.apiKeys.enabled).toBe(false);
   });
 
+  it("cap one identity's day at a fifth of the daily budget unless set, never above it", () => {
+    expect(resolveConfig(env()).apiKeys.dailySats).toBe(4_000_000_000);
+    expect(resolveConfig(env({ AUTH_DAILY_SATS: "1000000000" })).apiKeys.dailySats).toBe(1_000_000_000);
+    expect(resolveConfig(env({ AUTH_DAILY_SATS: "99000000000" })).apiKeys.dailySats).toBe(20_000_000_000);
+  });
+
   it("rejects an admin token hash that is not a SHA-256 digest", () => {
     expect(() => resolveConfig(env({ ADMIN_TOKEN_SHA256: "abc" }))).toThrow(/SHA-256/);
     expect(resolveConfig(env({ ADMIN_TOKEN_SHA256: "AB".repeat(32) })).apiKeys.adminTokenSha256).toBe(

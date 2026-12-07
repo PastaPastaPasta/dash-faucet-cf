@@ -198,6 +198,12 @@ the session cookie and the session's CSRF token in `X-CSRF-Token`, and pays up
 to `KEY_MAX_PER_REQUEST_SATS` with no captcha, like a trusted key. Without the
 header the cookie is ignored. Payouts are logged in `user_payouts`.
 
+Signed-in and key payouts skip the per-address and per-IP limits, but not the
+day's: each one counts against `DAILY_BUDGET_SATS`, and against
+`AUTH_DAILY_SATS` for its identity per UTC day. A signed-in person and their
+own keys share one allowance, so more keys buy nothing; each admin-minted key
+has its own. An admin can give a named key its own limit (see below).
+
 Errors carry both a flat shape and FastAPI's nested `detail`, so old and new
 clients both work:
 
@@ -249,7 +255,9 @@ curl -X POST https://faucet.thepasta.org/api/core-faucet \
 | `mn` | exactly 1000 DASH in one output — a masternode collateral; `amount` must be omitted | 1 per rolling 24 h by default |
 
 What still applies to every key: a payout may never leave the wallet below
-`KEY_RESERVE_SATS` (before the fee).
+`KEY_RESERVE_SATS` (before the fee), and it counts against `DAILY_BUDGET_SATS`
+and the identity's `AUTH_DAILY_SATS`. An `mn` payout therefore needs a daily
+budget of at least 1000 DASH, and a key limit to match.
 
 A payout one coin cannot cover is built from up to `MAX_PAYOUT_INPUTS` (500)
 of the largest *confirmed* coins, so a large amount needs no big coin. CPU
@@ -298,8 +306,9 @@ first and splits the result on the next pass. It splits a collateral coin
 only when that cannot help.
 
 The response is the usual payout body plus `keyId`. Errors: `401` (unknown or
-revoked key), `400` (bad `amount`), `429` with `Retry-After` (an `mn` key's
-daily limit).
+revoked key), `400` (bad `amount`, or more than the key may ever take in a
+day), `429` with `Retry-After` (an `mn` key's daily count, the identity's
+daily allowance, or the faucet's daily budget).
 
 People get their own keys at **`/keys`** (see *Accounts* below); nobody has
 to mint them by hand. Admins can also mint keys, including `mn` keys, at
@@ -313,6 +322,9 @@ curl -X POST https://faucet.thepasta.org/api/admin/keys -H "$ADMIN" \
   -H 'content-type: application/json' -d '{"label":"alice (DCG)","tier":"trusted"}'
 curl https://faucet.thepasta.org/api/admin/keys -H "$ADMIN"          # list, with usage
 curl -X DELETE https://faucet.thepasta.org/api/admin/keys/<id> -H "$ADMIN"  # revoke
+# a named key's own daily limit in DASH (up to DAILY_BUDGET_SATS), or null for AUTH_DAILY_SATS
+curl -X PATCH https://faucet.thepasta.org/api/admin/keys/<id> -H "$ADMIN" \
+  -H 'content-type: application/json' -d '{"dailyLimit":300}'
 ```
 
 ### Accounts: `/keys` and `/admin`
@@ -583,7 +595,8 @@ Per-environment vars live in `wrangler.jsonc`; secrets are set with
 | `RATE_LIMIT_PER_HOUR` | Durable per-IP limit for the soft proof-of-work tier (IPv6 bucketed to /48) |
 | `RATE_LIMIT_TURNSTILE_PER_HOUR` | Same limit for a request backed by Turnstile |
 | `RATE_LIMIT_HARD_PER_HOUR` | Same limit for a request backed by the hard proof of work |
-| `DAILY_BUDGET_SATS` | Hard ceiling on captcha-path and code payouts together per UTC day |
+| `DAILY_BUDGET_SATS` | Hard ceiling on all payouts together per UTC day: captcha, code, signed-in and key |
+| `AUTH_DAILY_SATS` | Most one signed-in person with their own keys, or one admin-minted key, may take per UTC day (default a fifth of `DAILY_BUDGET_SATS`) |
 | `CODE_DAILY_BUDGET_SATS` | Part of `DAILY_BUDGET_SATS` all code redemptions may use per UTC day (default: all of it) |
 | `RUNWAY_WARN_DAYS` | `reserveWarning` is `low_runway` below this many days at the past week's rate (default 7) |
 | `PUBLIC_MAX_SATS` | Largest `amount` a captcha alone may ask for (testnet only; default `PAYOUT_SATS`) |

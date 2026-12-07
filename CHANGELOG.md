@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-07: caps on signed-in and key payouts
+
+- Signed-in and API-key payouts now count against `DAILY_BUDGET_SATS`, which
+  makes it the ceiling on every payout. Before this, the only limit on them
+  was `KEY_RESERVE_SATS`.
+- Each identity may take at most `AUTH_DAILY_SATS` per UTC day (100 tDASH
+  on testnet). A signed-in person and their own keys share that allowance;
+  each admin-minted key has its own.
+- Admins can give a named key its own limit, up to the daily budget, with
+  `PATCH /api/admin/keys/<id>` `{"dailyLimit": <DASH> | null}`.
+- With a 500 tDASH daily budget, `mn` keys (1,000 tDASH each) are refused
+  until the budget is raised.
+
 ## 2026-12-07: testnet drain guardrails
 
 - The public event code `MASTERNODE` is retired: it was disabled in the

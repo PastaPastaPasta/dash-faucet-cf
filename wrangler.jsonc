@@ -60,7 +60,7 @@
         "RATE_LIMIT_PER_HOUR": "3",
         "RATE_LIMIT_TURNSTILE_PER_HOUR": "10",
         "RATE_LIMIT_HARD_PER_HOUR": "25",
-        // 500 tDASH/day ceiling on captcha-path and code payouts together.
+        // 500 tDASH/day ceiling on every payout: captcha, code, signed-in and key.
         // Sized from Nov 24 – Dec 6, when ordinary use averaged ~130/day.
         "DAILY_BUDGET_SATS": "50000000000",
         // Codes skip the per-IP limits, so they get at most 250 of the 500.
@@ -117,6 +117,10 @@
         // /api/admin/keys with the admin token whose SHA-256 is below; the
         // token itself is never committed. Testnet only, enforced in code.
         "ADMIN_TOKEN_SHA256": "1c1845de62422b182ecfcf0054aae10fb805e90b129f55234dc906f75799e4b7",
+        // 100 tDASH per UTC day for one signed-in person and their own keys
+        // together, or for one admin-minted key; an admin may give a named key
+        // its own limit. All of it counts towards DAILY_BUDGET_SATS.
+        "AUTH_DAILY_SATS": "10000000000",
         // Sanity cap on one key payout (catches duffs/DASH mix-ups): 5000 tDASH.
         "KEY_MAX_PER_REQUEST_SATS": "500000000000",
         // Key payouts never take the wallet below 100 tDASH, so the public

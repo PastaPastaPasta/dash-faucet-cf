@@ -109,7 +109,7 @@
     }
     maxKeys = me.maxKeys;
     $("account").hidden = false;
-    $("maxAmount").textContent = me.keyMaxPerRequest;
+    $("dailyLimit").textContent = Math.min(me.keyMaxPerRequest, me.dailyLimit);
     $("usageExample").textContent = usage("dfk_…");
     $("createForm").addEventListener("submit", (event) => {
       event.preventDefault();

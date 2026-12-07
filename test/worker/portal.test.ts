@@ -1,10 +1,11 @@
 import { SELF, env, runInDurableObject } from "cloudflare:test";
 import DashKeys from "dashkeys";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { migrateAccounts } from "../../src/accounts";
 import { b64url, seal } from "../../src/auth";
 import { TREASURY_ID, type Treasury } from "../../src/treasury";
 import { FakeChain } from "./fakechain";
+import { DEFAULT_LIMITS, ROOMY, setDailyLimits } from "./limits";
 import { RECIPIENT } from "../fixtures";
 
 const ORIGIN = "https://faucet.test";
@@ -254,6 +255,10 @@ describe("GitHub sign-in", () => {
 });
 
 describe("self-serve keys", () => {
+  // Large signed-in and key payouts, with no daily ceiling in the way.
+  beforeEach(() => setDailyLimits(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), ROOMY));
+  afterEach(() => setDailyLimits(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), DEFAULT_LIMITS));
+
   it("issue, list, rotate and revoke, with the value shown once", async () => {
     googleClaims = dashOrg();
     const { cookie } = await login("google");
@@ -389,6 +394,10 @@ describe("self-serve keys", () => {
 });
 
 describe("signed-in payouts", () => {
+  // Large signed-in and key payouts, with no daily ceiling in the way.
+  beforeEach(() => setDailyLimits(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), ROOMY));
+  afterEach(() => setDailyLimits(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), DEFAULT_LIMITS));
+
   async function pay(cookie: string | undefined, body: Record<string, unknown>, headers: Record<string, string> = {}) {
     const res = await SELF.fetch(`${ORIGIN}/api/core-faucet`, {
       method: "POST",

@@ -57,7 +57,7 @@ describe("requested amounts", () => {
   it("are published in status", async () => {
     const res = await SELF.fetch("https://faucet.test/api/status");
     const body = (await res.json()) as Record<string, any>;
-    expect(body.amountLimits).toEqual({ turnstileAbove: 0.2, publicMax: 0.4, signedInMax: 2000, perIpDaily: 0.6 });
+    expect(body.amountLimits).toEqual({ turnstileAbove: 0.2, publicMax: 0.4, signedInMax: 0.2, perIpDaily: 0.6 });
   });
 
   it("report the measured spend rate and runway in status", async () => {

@@ -191,7 +191,7 @@
 
   // --- keys --------------------------------------------------------------------
 
-  const TIER_NAMES = { mn: "Masternode", trusted: "Unlimited" };
+  const TIER_NAMES = { mn: "Masternode", trusted: "Trusted" };
 
   async function loadKeys() {
     const { keys } = await api("GET", "/api/admin/keys");
@@ -201,7 +201,11 @@
       return el("tr", {},
         el("td", {}, key.label, el("span", { class: "sub mono" }, key.id)),
         el("td", {}, key.ownerEmail || key.owner || el("span", { class: "muted" }, `minted by ${actorName(key.createdBy) || "an admin"}`)),
-        el("td", {}, pill(TIER_NAMES[key.tier] || key.tier, key.tier === "mn" ? "warn" : "info")),
+        el("td", {},
+          pill(TIER_NAMES[key.tier] || key.tier, key.tier === "mn" ? "warn" : "info"),
+          key.dailyLimitSats !== null && key.dailyLimitSats !== undefined
+            ? el("span", { class: "sub" }, `own limit ${dash(key.dailyLimitSats)} a day`)
+            : null),
         el("td", {}, key.lastUsedAt ? ago(key.lastUsedAt) : "never"),
         el("td", {}, key.payouts ? `${dash(key.paidSats)} (${key.payouts})` : "—"),
         el("td", {},

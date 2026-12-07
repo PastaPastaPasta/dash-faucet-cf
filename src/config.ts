@@ -49,6 +49,7 @@ export interface Env {
   DAILY_BUDGET_SATS: string;
   MIN_BALANCE_SATS: string;
   CODE_DAILY_BUDGET_SATS?: string;
+  AUTH_DAILY_SATS?: string;
   RUNWAY_WARN_DAYS?: string;
   POOL_MIN: string;
   POOL_TARGET: string;
@@ -217,6 +218,12 @@ export interface FaucetConfig {
     maxPerRequestSats: number;
     /** A key payout may never take the balance below this, so the public faucet keeps working. */
     reserveSats: number;
+    /**
+     * Most one identity may take per UTC day: a signed-in person together with
+     * their own keys, or one admin-minted key. An admin may set a key its own
+     * limit. All of it also counts towards `dailyBudgetSats`.
+     */
+    dailySats: number;
   };
   invitations: {
     enabled: boolean;
@@ -583,6 +590,10 @@ export function resolveConfig(env: Env): FaucetConfig {
       adminTokenSha256: adminTokenSha256(env.ADMIN_TOKEN_SHA256),
       maxPerRequestSats,
       reserveSats: int("KEY_RESERVE_SATS", env.KEY_RESERVE_SATS, 0),
+      dailySats: Math.min(
+        dailyBudgetSats,
+        int("AUTH_DAILY_SATS", env.AUTH_DAILY_SATS, Math.floor(dailyBudgetSats / 5)),
+      ),
     },
     invitations: {
       enabled: invitationsEnabled,

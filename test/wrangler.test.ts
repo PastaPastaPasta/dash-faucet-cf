@@ -39,6 +39,7 @@ describe("wrangler.jsonc", () => {
     const tdash = (n: number) => n * 100_000_000;
     expect(cfg.dailyBudgetSats).toBe(tdash(500));
     expect(cfg.codeDailyBudgetSats).toBe(tdash(250));
+    expect(cfg.apiKeys.dailySats).toBe(tdash(100));
     expect(cfg.amounts).toEqual({
       turnstileAboveSats: tdash(2),
       publicMaxSats: tdash(25),
