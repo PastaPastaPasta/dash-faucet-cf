@@ -222,7 +222,9 @@ domain. GitHub org membership alone does not count, and an address typed
 anywhere never does. A key belongs to whoever created it at `/keys`
 (`api_keys.owner`); it is uncapped while its owner's last sign-in, within 30
 days, verified the domain, so the keys of someone who can no longer sign in
-fall back to the caps. Admin-minted keys have no owner and stay capped, except
+fall back to the caps. GitHub never rechecks an address once it is verified,
+so someone who keeps a dash.org address on their GitHub account stays
+uncapped; revoke their keys from the admin page. Admin-minted keys have no owner and stay capped, except
 `mn` keys. A per-key limit an admin sets still binds an uncapped key.
 
 Errors carry both a flat shape and FastAPI's nested `detail`, so old and new
