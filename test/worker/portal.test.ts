@@ -560,6 +560,36 @@ describe("uncapped dash.org sign-ins", () => {
     });
     const { token } = (await minted.json()) as { token: string };
     expect((await pay({ key: token }, { address, amount: 1 })).status).toBe(400);
+    expect((await pay({ key: memberKey.body.token }, { address, amount: 1005 })).status).toBe(400);
+  });
+
+  it("caps a verified person's key again once their sign-in is 30 days old, or an admin limits it", async () => {
+    googleClaims = dashOrg();
+    const staff = (await login("google")).cookie!;
+    const made = await call(staff, "POST", "/api/me/keys", { label: "ci" });
+    const key = made.body.token as string;
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(200);
+
+    const admin = await (async () => {
+      googleClaims = dashOrg("admin@dash.org", "g-admin");
+      return (await login("google")).cookie!;
+    })();
+    expect((await call(admin, "PATCH", `/api/admin/keys/${made.body.key.id}`, { dailyLimit: 0.1 })).status).toBe(200);
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(400);
+    expect((await call(admin, "PATCH", `/api/admin/keys/${made.body.key.id}`, { dailyLimit: null })).status).toBe(200);
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(200);
+
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) => {
+      state.storage.sql.exec(`UPDATE users SET last_login_at = ? WHERE id = 'google:g-1'`, Date.now() - 31 * 86_400_000);
+    });
+    expect((await pay({ key }, { address, amount: 1 })).status).toBe(400);
+  });
+
+  it("refuses an mn key without a per-day count", async () => {
+    googleClaims = dashOrg("admin@dash.org", "g-admin");
+    const admin = (await login("google")).cookie!;
+    expect((await call(admin, "POST", "/api/admin/keys", { label: "op", tier: "mn", perDay: null })).status).toBe(400);
+    expect((await call(admin, "POST", "/api/admin/keys", { label: "op", tier: "mn", perDay: 2 })).status).toBe(201);
   });
 
   it("pays a masternode-level code whatever the day's budgets, and counts none of it", async () => {
@@ -581,6 +611,20 @@ describe("uncapped dash.org sign-ins", () => {
     expect(counted).toBe(0);
     // Once per address, as before.
     expect((await pay({}, { address, code: "masternode", turnstileToken: "ok" })).status).not.toBe(200);
+  });
+
+  it("keeps the budgets on a larger legacy code, even for a masternode-sized ask", async () => {
+    googleClaims = dashOrg("admin@dash.org", "g-admin");
+    const admin = (await login("google")).cookie!;
+    expect((await call(admin, "POST", "/api/admin/codes", {
+      kind: "event", code: "LEGACY", label: "Legacy", amount: 1005, maxRedemptions: 10,
+    })).status).toBe(201);
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (_i, state) => {
+      state.storage.sql.exec(`UPDATE codes SET amount_sats = ? WHERE code = 'LEGACY'`, 2000 * 100_000_000);
+    });
+    const r = await pay({}, { address, code: "legacy", amount: 1005, turnstileToken: "ok" });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toMatch(/Codes pay at most/);
   });
 });
 

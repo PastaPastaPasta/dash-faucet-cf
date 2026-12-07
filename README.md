@@ -220,8 +220,10 @@ into the session and recorded on the person's `users` row: a Google
 Workspace sign-in (`hd`), or a GitHub account with a verified address in the
 domain. GitHub org membership alone does not count, and an address typed
 anywhere never does. A key belongs to whoever created it at `/keys`
-(`api_keys.owner`); it is uncapped while its owner's last sign-in verified the
-domain. Admin-minted keys have no owner and stay capped, except `mn` keys.
+(`api_keys.owner`); it is uncapped while its owner's last sign-in, within 30
+days, verified the domain, so the keys of someone who can no longer sign in
+fall back to the caps. Admin-minted keys have no owner and stay capped, except
+`mn` keys. A per-key limit an admin sets still binds an uncapped key.
 
 Errors carry both a flat shape and FastAPI's nested `detail`, so old and new
 clients both work:
@@ -339,7 +341,7 @@ Only each key's SHA-256 is stored; the plaintext is shown once.
 
 ```bash
 ADMIN="Authorization: Bearer $(cat ~/.config/dash-faucet/admin-token)"
-# tier: trusted | mn; perDay: optional positive integer, or null for unlimited
+# tier: trusted | mn; perDay: optional positive integer, or null for unlimited (trusted only)
 curl -X POST https://faucet.thepasta.org/api/admin/keys -H "$ADMIN" \
   -H 'content-type: application/json' -d '{"label":"alice (DCG)","tier":"trusted"}'
 curl https://faucet.thepasta.org/api/admin/keys -H "$ADMIN"          # list, with usage

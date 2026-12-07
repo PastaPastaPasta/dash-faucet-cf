@@ -406,6 +406,8 @@ interface InvitationRow {
   created_at: number;
 }
 
+const UNCAPPED_LOGIN_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
+
 function utcMidnight(now: number): number {
   const today = new Date(now);
   return Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
@@ -963,7 +965,8 @@ export class Treasury extends DurableObject<Env> {
       if (!auth.ok) return auth;
       apiKey = auth.key;
       satoshis = auth.satoshis;
-      uncapped = apiKey.tier === "mn" || this.ownerUncapped(apiKey);
+      // An admin's per-key limit still binds an otherwise uncapped key.
+      uncapped = apiKey.day_sats === null && (apiKey.tier === "mn" || this.ownerUncapped(apiKey, now));
       if (!uncapped) {
         const limit = this.checkIdentityLimits(keyPool(apiKey), satoshis, now, day);
         if (limit) return limit;
@@ -1000,7 +1003,7 @@ export class Treasury extends DurableObject<Env> {
       }
       // A masternode's collateral is what such a code is for: no daily budget
       // stands in its way. Each address still redeems a code once.
-      uncapped = isMasternodeLevel(satoshis);
+      uncapped = isMasternodeLevel(code.amount_sats) && isMasternodeLevel(satoshis);
       if (!uncapped && satoshis > cfg.codeDailyBudgetSats) {
         return {
           ok: false,
@@ -1421,15 +1424,21 @@ export class Treasury extends DurableObject<Env> {
   }
 
   /**
-   * Whether a key's owner last signed in verified in `UNCAPPED_EMAIL_DOMAIN`.
-   * Admin-minted keys have no owner and are never uncapped.
+   * Whether a key's owner last signed in verified in `UNCAPPED_EMAIL_DOMAIN`,
+   * within UNCAPPED_LOGIN_MAX_AGE_MS: someone who has left and can no longer
+   * sign in falls back to the caps. Admin-minted keys have no owner.
    */
-  private ownerUncapped(key: ApiKeyRow): boolean {
+  private ownerUncapped(key: ApiKeyRow, now: number): boolean {
     const domain = this.config.auth.uncappedDomain;
     if (!domain || key.owner === null) return false;
     return (
       this.ctx.storage.sql
-        .exec(`SELECT 1 FROM users WHERE id = ? AND verified_domain = ?`, key.owner, domain)
+        .exec(
+          `SELECT 1 FROM users WHERE id = ? AND verified_domain = ? AND last_login_at >= ?`,
+          key.owner,
+          domain,
+          now - UNCAPPED_LOGIN_MAX_AGE_MS,
+        )
         .toArray().length > 0
     );
   }

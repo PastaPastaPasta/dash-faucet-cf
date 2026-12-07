@@ -310,6 +310,9 @@ async function handleAdminKeys(
     if (perDay !== undefined && perDay !== null && !isIntInRange(perDay, 1)) {
       return errorJson(400, "perDay must be a positive integer or null (unlimited)");
     }
+    if (tier === "mn" && perDay === null) {
+      return errorJson(400, "an mn key needs a perDay limit: no daily budget counts its payouts");
+    }
     const created = await store.createApiKey({
       label: name,
       tier: tier as KeyTier,

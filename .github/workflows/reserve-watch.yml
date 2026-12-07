@@ -32,7 +32,7 @@ jobs:
             }
             const line = `balance ${s.balance} tDASH, ${(s.avgDailySpendSats ?? 0) / 1e8} tDASH/day over the past week, runway ${s.runwayDays ?? "n/a"} days`;
             if (s.reserveWarning) {
-              console.log(`::error title=Faucet reserve ${s.reserveWarning}::${line}. Refill ${s.depositAddress} in 4,000 tDASH batches (Dob asks infraclaw).`);
+              console.log(`::error title=Faucet reserve ${s.reserveWarning}::${line}. Refill ${s.depositAddress} in 4,000 tDASH batches.`);
               process.exit(1);
             }
             console.log(`Reserve healthy: ${line}`);
