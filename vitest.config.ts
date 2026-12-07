@@ -39,6 +39,8 @@ export default defineConfig({
                 DAILY_BUDGET_SATS: "45000000",
                 // Two default payouts a day per signed-in person or key.
                 AUTH_DAILY_SATS: "20000000",
+                // ...and 0.3 of the 0.45 day for all of them together.
+                AUTH_TOTAL_DAILY_SATS: "30000000",
                 // Scaled to the 0.1 payout: any captcha up to 0.2, Turnstile
                 // up to 0.4, a code or sign-in above; 0.6 per IP per day, 0.4 a day for
                 // asks above 0.2.

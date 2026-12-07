@@ -169,8 +169,13 @@ describe("daily limits", () => {
     const apiKeyHash = hashApiKey(token);
     const big = await t.payout({ ...recipient(20), apiKeyHash, requestedSats: 30_000_000 });
     expect(big).toMatchObject({ ok: false, code: "bad_request", detail: "This account may take at most 0.2 DASH a day; ask for that much or less" });
-    expect((await t.payout({ ...recipient(21), apiKeyHash })).ok).toBe(true);
-    expect((await t.payout({ ...recipient(22), apiKeyHash })).ok).toBe(true);
+    expect((await t.payout({ ...recipient(21), apiKeyHash, requestedSats: 15_000_000 })).ok).toBe(true);
+    expect(await t.payout({ ...recipient(22), apiKeyHash })).toMatchObject({
+      ok: false,
+      code: "budget_exhausted",
+      detail: "This account has 0.05 DASH left today; ask for that much or less",
+    });
+    expect((await t.payout({ ...recipient(22), apiKeyHash, requestedSats: 5_000_000 })).ok).toBe(true);
     const third = await t.payout({ ...recipient(23), apiKeyHash });
     expect(third).toMatchObject({ ok: false, code: "budget_exhausted", detail: "This account's 0.2 DASH for today is used up" });
     if (third.ok || third.code !== "budget_exhausted") return;
@@ -201,36 +206,79 @@ describe("daily limits", () => {
     expect((await t.payout({ ...recipient(29), user: { id: "google:bob", email: "bob@dash.org" } })).ok).toBe(true);
   });
 
-  it("let an admin give a named key its own limit, still inside the day's budget", async () => {
+  it("let an admin give a named key its own limit, inside the keys' share of the day", async () => {
     const t = await tight();
     const own = await t.issueOwnKey({ who: alice, label: "ci", maxActive: 5, ttlMs: 0 });
     if (!own.ok) throw new Error("issue failed");
-    const raised = await t.setKeyDailyLimit(own.key.id, 40_000_000);
-    expect(raised?.dailyLimitSats).toBe(40_000_000);
+    const raised = await t.setKeyDailyLimit(own.key.id, 30_000_000);
+    expect(raised?.dailyLimitSats).toBe(30_000_000);
     expect(await t.setKeyDailyLimit("000000000000", 1)).toBeNull();
     const apiKeyHash = hashApiKey(own.token);
-    expect((await t.payout({ ...recipient(30), apiKeyHash, requestedSats: 30_000_000 })).ok).toBe(true);
+    expect((await t.payout({ ...recipient(30), apiKeyHash, requestedSats: 20_000_000 })).ok).toBe(true);
     // Its own allowance, apart from its owner's: Alice still has her 0.2...
     expect((await t.payout({ ...recipient(31), user: { id: alice.id, email: alice.email } })).ok).toBe(true);
-    // ...but the day's 0.45 is now 0.4 spent, whoever asks.
-    const over = await t.payout({ ...recipient(32), apiKeyHash });
-    expect(over).toMatchObject({ ok: false, code: "budget_exhausted", detail: "The faucet's daily budget is used up for today" });
-    expect(await t.payout({ ...recipient(33) })).toMatchObject({ ok: false, code: "budget_exhausted" });
-    // Back to the default, the key rejoins Alice's allowance, which is used up.
+    // ...but keys and accounts together have had their 0.3 of the day...
+    expect(await t.payout({ ...recipient(32), apiKeyHash })).toMatchObject({
+      ok: false,
+      code: "budget_exhausted",
+      detail: "Keys and accounts have used up their share of today's budget",
+    });
+    // ...and the rest is the public's.
+    expect((await t.payout({ ...recipient(33), ip: "203.0.113.60" })).ok).toBe(true);
+    // Back to the default, the key rejoins Alice's allowance: 0.3 of her 0.2.
     expect((await t.setKeyDailyLimit(own.key.id, null))?.dailyLimitSats).toBeNull();
+    expect(await t.payout({ ...recipient(34), apiKeyHash })).toMatchObject({
+      ok: false,
+      code: "budget_exhausted",
+      detail: "This account's 0.2 DASH for today is used up",
+    });
   });
 
-  it("refuse an mn collateral larger than the whole day's budget", async () => {
+  it("keep a key's own limit when its owner rotates it", async () => {
     const t = await tight();
-    const { token, key } = await t.createApiKey({ label: "mn-op", tier: "mn" });
-    await t.setKeyDailyLimit(key.id, 45_000_000);
-    const r = await t.payout({ ...recipient(34), apiKeyHash: hashApiKey(token) });
+    const own = await t.issueOwnKey({ who: alice, label: "ci", maxActive: 5, ttlMs: 0 });
+    if (!own.ok) throw new Error("issue failed");
+    await t.setKeyDailyLimit(own.key.id, 30_000_000);
+    const rotated = await t.issueOwnKey({ who: alice, maxActive: 5, ttlMs: 0, replacing: own.key.id });
+    if (!rotated.ok) throw new Error("rotate failed");
+    expect(rotated.key.dailyLimitSats).toBe(30_000_000);
+    const listed = (await t.listApiKeys(alice.id)).find((k) => k.id === rotated.key.id);
+    expect(listed?.dailyLimitSats).toBe(30_000_000);
+  });
+
+  it("stop key payouts at the day's budget the public already spent", async () => {
+    const t = await tight();
+    for (let i = 0; i < 3; i += 1) {
+      expect((await t.payout({ ...recipient(40 + i), ip: `203.0.113.${70 + i}` })).ok).toBe(true);
+    }
+    const { token } = await t.createApiKey({ label: "ci", tier: "trusted" });
+    expect(await t.payout({ ...recipient(43), apiKeyHash: hashApiKey(token), requestedSats: 20_000_000 })).toMatchObject({
+      ok: false,
+      code: "budget_exhausted",
+      detail: "The faucet's daily budget is used up for today",
+    });
+  });
+
+  it("refuse an mn collateral larger than what keys may take in a whole day", async () => {
+    const t = await tight();
+    const { token } = await t.createApiKey({ label: "mn-op", tier: "mn" });
+    const r = await t.payout({ ...recipient(44), apiKeyHash: hashApiKey(token) });
     expect(r).toMatchObject({
       ok: false,
       code: "bad_request",
-      detail: "1000 DASH is more than the faucet pays in a whole day (0.45 DASH)",
+      detail: "1000 DASH is more than the faucet pays keys and accounts in a whole day (0.3 DASH)",
     });
     expect(chain.broadcastAttempts).toHaveLength(0);
+  });
+
+  it("charge a signed-in payout that may have landed to the person and to the day", async () => {
+    const t = await tight();
+    const user = { id: alice.id, email: alice.email };
+    chain.broadcast = { kind: "silence" };
+    expect((await t.payout({ ...recipient(45), user, requestedSats: 20_000_000 })).ok).toBe(false);
+    chain.broadcast = { kind: "accept" };
+    expect((await t.snapshot()).spentToday).toBe(20_000_000);
+    expect(await t.payout({ ...recipient(46), user })).toMatchObject({ ok: false, code: "budget_exhausted" });
   });
 
   it("charge a payout that may have landed to the key and to the day", async () => {
@@ -302,6 +350,8 @@ describe("HTTP", () => {
     const cleared = await patch(key.id, { dailyLimit: null });
     expect(((await cleared.json()) as { key: { dailyLimitSats: null } }).key.dailyLimitSats).toBeNull();
     expect((await patch("000000000000", { dailyLimit: 0.1 })).status).toBe(404);
+    await SELF.fetch(url(`/api/admin/keys/${key.id}`), { method: "DELETE", headers: ADMIN });
+    expect((await patch(key.id, { dailyLimit: 0.1 })).status).toBe(404);
   });
 
   it("pays a key holder with no captcha, and lists and revokes the key", async () => {

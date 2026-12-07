@@ -181,6 +181,12 @@ describe("API keys", () => {
     expect(resolveConfig(env()).apiKeys.dailySats).toBe(4_000_000_000);
     expect(resolveConfig(env({ AUTH_DAILY_SATS: "1000000000" })).apiKeys.dailySats).toBe(1_000_000_000);
     expect(resolveConfig(env({ AUTH_DAILY_SATS: "99000000000" })).apiKeys.dailySats).toBe(20_000_000_000);
+    // All keys and accounts together: the whole budget unless set, and one
+    // identity never more than that.
+    expect(resolveConfig(env()).apiKeys.totalDailySats).toBe(20_000_000_000);
+    const shared = resolveConfig(env({ AUTH_TOTAL_DAILY_SATS: "3000000000", AUTH_DAILY_SATS: "5000000000" }));
+    expect(shared.apiKeys.totalDailySats).toBe(3_000_000_000);
+    expect(shared.apiKeys.dailySats).toBe(3_000_000_000);
   });
 
   it("rejects an admin token hash that is not a SHA-256 digest", () => {

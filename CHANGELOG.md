@@ -8,10 +8,13 @@
 - Each identity may take at most `AUTH_DAILY_SATS` per UTC day (100 tDASH
   on testnet). A signed-in person and their own keys share that allowance;
   each admin-minted key has its own.
-- Admins can give a named key its own limit, up to the daily budget, with
-  `PATCH /api/admin/keys/<id>` `{"dailyLimit": <DASH> | null}`.
-- With a 500 tDASH daily budget, `mn` keys (1,000 tDASH each) are refused
-  until the budget is raised.
+- All of them together may take at most `AUTH_TOTAL_DAILY_SATS` (250 of the
+  500 on testnet), so keys can never lock the public faucet out.
+- Admins can give a named key its own limit, up to that share, with
+  `PATCH /api/admin/keys/<id>` `{"dailyLimit": <DASH> | null}`. A rotated key
+  keeps it.
+- `mn` keys (1,000 tDASH each) are refused until the limits are raised to
+  allow it.
 
 ## 2026-12-07: testnet drain guardrails
 

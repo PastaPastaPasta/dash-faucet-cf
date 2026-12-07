@@ -338,15 +338,15 @@ function parseMaxRedemptions(value: unknown): number | undefined {
   return isIntInRange(value, 1, MAX_REDEMPTIONS) ? value : undefined;
 }
 
-/** A key's own daily limit: DASH up to the faucet's daily budget, or null for the default. */
+/** A key's own daily limit: DASH up to what keys and accounts may take in a day, or null for the default. */
 function keyDailyLimit(value: unknown, cfg: FaucetConfig): number | null | undefined {
   if (value === null) return null;
   const sats = parseAmountSats(value);
-  return sats !== undefined && sats <= cfg.dailyBudgetSats ? sats : undefined;
+  return sats !== undefined && sats <= cfg.apiKeys.totalDailySats ? sats : undefined;
 }
 
 function keyDailyLimitRule(cfg: FaucetConfig): string {
-  return `dailyLimit must be a number of DASH from 0.001 to ${toDash(cfg.dailyBudgetSats)}, the faucet's daily budget, or null for the default ${toDash(cfg.apiKeys.dailySats)}`;
+  return `dailyLimit must be a number of DASH from 0.001 to ${toDash(cfg.apiKeys.totalDailySats)}, what keys and accounts may take in a day, or null for the default ${toDash(cfg.apiKeys.dailySats)}`;
 }
 
 /** A code worth more than the codes' daily slice could never be redeemed. */

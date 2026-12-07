@@ -537,6 +537,8 @@ export class Treasury extends DurableObject<Env> {
         created_at INTEGER NOT NULL
       );
       CREATE INDEX IF NOT EXISTS user_payouts_lookup ON user_payouts (user_id, created_at);
+      CREATE INDEX IF NOT EXISTS user_payouts_created ON user_payouts (created_at);
+      CREATE INDEX IF NOT EXISTS key_payouts_created ON key_payouts (created_at);
       -- Coin sizes payouts asked for and that only a merge can provide.
       CREATE TABLE IF NOT EXISTS merge_demand (
         satoshis   INTEGER NOT NULL,
@@ -1275,24 +1277,42 @@ export class Treasury extends DurableObject<Env> {
   ): Extract<PayoutResult, { ok: false }> | null {
     const cfg = this.config;
     const limitSats = pool.limitSats ?? cfg.apiKeys.dailySats;
-    const most = Math.min(limitSats, cfg.dailyBudgetSats);
-    if (satoshis > most) {
+    const wholeDay = Math.min(cfg.dailyBudgetSats, cfg.apiKeys.totalDailySats);
+    if (satoshis > wholeDay) {
       return {
         ok: false,
         code: "bad_request",
-        detail:
-          most === cfg.dailyBudgetSats
-            ? `${toDash(satoshis)} DASH is more than the faucet pays in a whole day (${toDash(most)} DASH)`
-            : `This account may take at most ${toDash(most)} DASH a day; ask for that much or less`,
+        detail: `${toDash(satoshis)} DASH is more than the faucet pays keys and accounts in a whole day (${toDash(wholeDay)} DASH)`,
+      };
+    }
+    if (satoshis > limitSats) {
+      return {
+        ok: false,
+        code: "bad_request",
+        detail: `This account may take at most ${toDash(limitSats)} DASH a day; ask for that much or less`,
       };
     }
     const startOfDay = utcMidnight(now);
     const retryAfter = Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000));
-    if (this.identitySatsSince(pool, startOfDay) + satoshis > limitSats) {
+    const left = limitSats - this.identitySatsSince(pool, startOfDay);
+    if (satoshis > left) {
       return {
         ok: false,
         code: "budget_exhausted",
-        detail: `This account's ${toDash(limitSats)} DASH for today is used up`,
+        detail:
+          left > 0
+            ? `This account has ${toDash(left)} DASH left today; ask for that much or less`
+            : `This account's ${toDash(limitSats)} DASH for today is used up`,
+        retryAfter,
+      };
+    }
+    // Keys and accounts together keep off part of the day, so they can never
+    // lock the public faucet out.
+    if (this.authSatsSince(startOfDay) + satoshis > cfg.apiKeys.totalDailySats) {
+      return {
+        ok: false,
+        code: "budget_exhausted",
+        detail: "Keys and accounts have used up their share of today's budget",
         retryAfter,
       };
     }
@@ -1312,6 +1332,14 @@ export class Treasury extends DurableObject<Env> {
    * counts alone; otherwise an owner's signed-in payouts and keys share one
    * allowance, so more keys never buy more.
    */
+  private authSatsSince(since: number): number {
+    const sum = (table: string) =>
+      this.ctx.storage.sql
+        .exec<{ total: number | null }>(`SELECT SUM(satoshis) AS total FROM ${table} WHERE created_at >= ?`, since)
+        .toArray()[0]?.total ?? 0;
+    return sum("key_payouts") + sum("user_payouts");
+  }
+
   private identitySatsSince(pool: IdentityPool, since: number): number {
     const sql = this.ctx.storage.sql;
     const sum = (query: string, ...args: (string | number)[]) =>
@@ -1606,10 +1634,11 @@ export class Treasury extends DurableObject<Env> {
     const sql = this.ctx.storage.sql;
     const now = Date.now();
     let label = input.label ?? "API key";
+    let daySats: number | null = null;
     if (input.replacing !== undefined) {
       const old = sql
-        .exec<{ label: string }>(
-          `SELECT label FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
+        .exec<{ label: string; day_sats: number | null }>(
+          `SELECT label, day_sats FROM api_keys WHERE id = ? AND owner = ? AND revoked_at IS NULL
              AND (expires_at IS NULL OR expires_at > ?)`,
           input.replacing,
           input.who.id,
@@ -1618,6 +1647,7 @@ export class Treasury extends DurableObject<Env> {
         .toArray()[0];
       if (!old) return { ok: false, reason: "not_found" };
       label = old.label;
+      daySats = old.day_sats ?? null;
       sql.exec(
         `UPDATE api_keys SET revoked_at = ?, revoked_by = ? WHERE id = ?`,
         now,
@@ -1644,6 +1674,11 @@ export class Treasury extends DurableObject<Env> {
       owner: input.who,
       expiresAt: input.ttlMs > 0 ? now + input.ttlMs : null,
     });
+    // A rotation keeps whatever limit an admin gave the key it replaces.
+    if (daySats !== null) {
+      sql.exec(`UPDATE api_keys SET day_sats = ? WHERE id = ?`, daySats, created.key.id);
+      created.key.dailyLimitSats = daySats;
+    }
     return { ok: true, ...created };
   }
 

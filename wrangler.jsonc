@@ -121,6 +121,9 @@
         // together, or for one admin-minted key; an admin may give a named key
         // its own limit. All of it counts towards DAILY_BUDGET_SATS.
         "AUTH_DAILY_SATS": "10000000000",
+        // Keys and accounts together take at most 250 of the 500, so they can
+        // never lock the public faucet out.
+        "AUTH_TOTAL_DAILY_SATS": "25000000000",
         // Sanity cap on one key payout (catches duffs/DASH mix-ups): 5000 tDASH.
         "KEY_MAX_PER_REQUEST_SATS": "500000000000",
         // Key payouts never take the wallet below 100 tDASH, so the public
