@@ -29,7 +29,7 @@ import {
   rawClientIp,
   verifyTurnstile,
 } from "./http";
-import { checkCsrf, readSession } from "./auth";
+import { checkCsrf, readSession, sessionUncapped } from "./auth";
 import { invitationTreasury, treasury } from "./durable";
 import { reserveRunway } from "./runway";
 import { handlePortal } from "./portal";
@@ -91,7 +91,11 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
   }
 
   const low = snap.balanceSats < cfg.minBalanceSats;
-  const runway = reserveRunway(snap.balanceSats, snap.outflow, cfg.runwayWarnDays, low);
+  const runway = reserveRunway(snap.balanceSats, snap.outflow, {
+    warnDays: cfg.runwayWarnDays,
+    low,
+    warnBelowSats: cfg.reserveWarnSats,
+  });
   return json(
     {
       status: low ? "low_balance" : "ok",
@@ -128,6 +132,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       avgDailySpendSats: runway.avgDailySpendSats,
       runwayDays: runway.runwayDays,
       runwayWarnDays: cfg.runwayWarnDays,
+      reserveWarnBelow: toDash(cfg.reserveWarnSats),
       reserveWarning: runway.warning,
       source: snap.source,
       providers: snap.providers,
@@ -435,7 +440,7 @@ async function handleFaucet(request: Request, env: Env): Promise<Response> {
       ...recipient,
       ip,
       requestedSats,
-      user: { id: session.id, email: session.email },
+      user: { id: session.id, email: session.email, uncapped: sessionUncapped(session, cfg.auth) },
     });
     if (!result.ok) return payoutFailure(result, false);
     return payoutSuccess(result, recipient.address, cfg);
@@ -721,12 +726,11 @@ export default {
     console.log(`treasury maintenance: ${result.action} — ${result.detail}`);
     try {
       const snap = await treasury(env).snapshot();
-      const runway = reserveRunway(
-        snap.balanceSats,
-        snap.outflow,
-        cfg.runwayWarnDays,
-        snap.balanceSats < cfg.minBalanceSats,
-      );
+      const runway = reserveRunway(snap.balanceSats, snap.outflow, {
+        warnDays: cfg.runwayWarnDays,
+        low: snap.balanceSats < cfg.minBalanceSats,
+        warnBelowSats: cfg.reserveWarnSats,
+      });
       if (runway.warning) {
         console.warn(
           `reserve warning: ${runway.warning} — balance ${toDash(snap.balanceSats)}, ` +

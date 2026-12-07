@@ -1,8 +1,9 @@
 name: Watch faucet reserve
 
 # Fails, which sends GitHub's failed-run email, while the testnet faucet's
-# /api/status reports a reserveWarning: below MIN_BALANCE_SATS, or fewer than
-# RUNWAY_WARN_DAYS left at the past week's spend rate.
+# /api/status reports a reserveWarning: below MIN_BALANCE_SATS, below
+# RESERVE_WARN_SATS (room for only a couple of masternode payouts), or fewer
+# than RUNWAY_WARN_DAYS left at the past week's spend rate.
 on:
   schedule:
     - cron: '17 * * * *'
@@ -31,7 +32,7 @@ jobs:
             }
             const line = `balance ${s.balance} tDASH, ${(s.avgDailySpendSats ?? 0) / 1e8} tDASH/day over the past week, runway ${s.runwayDays ?? "n/a"} days`;
             if (s.reserveWarning) {
-              console.log(`::error title=Faucet reserve ${s.reserveWarning}::${line}. Refill ${s.depositAddress}.`);
+              console.log(`::error title=Faucet reserve ${s.reserveWarning}::${line}. Refill ${s.depositAddress} in 4,000 tDASH batches (Dob asks infraclaw).`);
               process.exit(1);
             }
             console.log(`Reserve healthy: ${line}`);

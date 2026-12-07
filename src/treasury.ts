@@ -32,6 +32,7 @@ import {
   DEFAULT_PER_DAY,
   KeyTier,
   MN_COLLATERAL_SATS,
+  isMasternodeLevel,
   generateApiKey,
   hashApiKey,
   keyId,
@@ -167,7 +168,15 @@ export interface PayoutRequest {
    * A signed-in person (session cookie plus CSRF token, checked by the
    * Worker). Like a key: no captcha and none of the public limits.
    */
-  user?: { id: string; email: string };
+  user?: {
+    id: string;
+    email: string;
+    /**
+     * A verified sign-in in `UNCAPPED_EMAIL_DOMAIN`, decided by the Worker
+     * from the sealed session, never from the request.
+     */
+    uncapped?: boolean;
+  };
 }
 
 export interface ApiKeyInfo {
@@ -600,6 +609,16 @@ export class Treasury extends DurableObject<Env> {
     this.ctx.storage.sql.exec(
       `CREATE INDEX IF NOT EXISTS key_payouts_pool ON key_payouts (pool, created_at)`,
     );
+    // Payouts kept out of every daily budget (see `payoutLocked`).
+    for (const table of ["key_payouts", "user_payouts", "code_redemptions"]) {
+      const columns = this.ctx.storage.sql
+        .exec<{ name: string }>(`PRAGMA table_info(${table})`)
+        .toArray()
+        .map((row) => row.name);
+      if (!columns.includes("uncapped")) {
+        this.ctx.storage.sql.exec(`ALTER TABLE ${table} ADD COLUMN uncapped INTEGER NOT NULL DEFAULT 0`);
+      }
+    }
   }
 
   /**
@@ -934,14 +953,21 @@ export class Treasury extends DurableObject<Env> {
     let satoshis = input.requestedSats ?? cfg.payoutSats;
     let apiKey: ApiKeyRow | undefined;
     let code: CodeRow | undefined;
+    // Kept out of every daily budget, and out of their sums: payouts to a
+    // verified UNCAPPED_EMAIL_DOMAIN identity, masternode-level code payouts
+    // and mn-key collateral.
+    let uncapped = false;
     const user = input.user;
     if (input.apiKeyHash !== undefined) {
       const auth = this.authorizeKeyPayout(input, now);
       if (!auth.ok) return auth;
       apiKey = auth.key;
       satoshis = auth.satoshis;
-      const limit = this.checkIdentityLimits(keyPool(apiKey), satoshis, now, day);
-      if (limit) return limit;
+      uncapped = apiKey.tier === "mn" || this.ownerUncapped(apiKey);
+      if (!uncapped) {
+        const limit = this.checkIdentityLimits(keyPool(apiKey), satoshis, now, day);
+        if (limit) return limit;
+      }
     } else if (user) {
       if (!cfg.apiKeys.enabled) return { ok: false, code: "unauthorized" };
       if (satoshis > cfg.apiKeys.maxPerRequestSats) {
@@ -951,8 +977,11 @@ export class Treasury extends DurableObject<Env> {
           detail: `amount may be at most ${toDash(cfg.apiKeys.maxPerRequestSats)} DASH per request`,
         };
       }
-      const limit = this.checkIdentityLimits({ owner: user.id, keyId: null, limitSats: null }, satoshis, now, day);
-      if (limit) return limit;
+      uncapped = user.uncapped === true;
+      if (!uncapped) {
+        const limit = this.checkIdentityLimits({ owner: user.id, keyId: null, limitSats: null }, satoshis, now, day);
+        if (limit) return limit;
+      }
     } else if (input.codeKey !== undefined) {
       // Decided inside the payout lock, so two people racing for a code's
       // last redemption cannot both get it.
@@ -969,7 +998,10 @@ export class Treasury extends DurableObject<Env> {
           detail: `This code pays at most ${toDash(code.amount_sats)} DASH`,
         };
       }
-      if (satoshis > cfg.codeDailyBudgetSats) {
+      // A masternode's collateral is what such a code is for: no daily budget
+      // stands in its way. Each address still redeems a code once.
+      uncapped = isMasternodeLevel(satoshis);
+      if (!uncapped && satoshis > cfg.codeDailyBudgetSats) {
         return {
           ok: false,
           code: "bad_request",
@@ -981,7 +1013,7 @@ export class Treasury extends DurableObject<Env> {
       // own, which together bound what any code can take in a day.
       const startOfDay = utcMidnight(now);
       const retryAfter = Math.max(1, Math.ceil((startOfDay + DAY_MS - now) / 1000));
-      if (codeSatsSince(sql, startOfDay) + satoshis > cfg.codeDailyBudgetSats) {
+      if (!uncapped && codeSatsSince(sql, startOfDay) + satoshis > cfg.codeDailyBudgetSats) {
         return {
           ok: false,
           code: "budget_exhausted",
@@ -989,7 +1021,7 @@ export class Treasury extends DurableObject<Env> {
           retryAfter,
         };
       }
-      if (this.spentToday(day) + satoshis > cfg.dailyBudgetSats) {
+      if (!uncapped && this.spentToday(day) + satoshis > cfg.dailyBudgetSats) {
         return {
           ok: false,
           code: "budget_exhausted",
@@ -1190,14 +1222,11 @@ export class Treasury extends DurableObject<Env> {
       // The transaction may be live. Charge the key as if it were, so an mn
       // key's retry cannot collect a second collateral, and so the audit log
       // shows a payout that may have landed.
-      if ((apiKey || user) && outcome.uncertain) this.addToBudget(day, satoshis);
-      if (apiKey && outcome.uncertain) this.recordKeyPayout(apiKey, built, input.address, satoshis, now);
+      if ((apiKey || user || code) && outcome.uncertain && !uncapped) this.addToBudget(day, satoshis);
+      if (apiKey && outcome.uncertain) this.recordKeyPayout(apiKey, built, input.address, satoshis, now, uncapped);
       // Same for a code: a retry must not redeem it twice.
-      if (code && outcome.uncertain) {
-        recordRedemption(sql, code, input.address, built.txid, satoshis, now);
-        this.addToBudget(day, satoshis);
-      }
-      if (user && outcome.uncertain) this.recordUserPayout(user, built, input.address, satoshis, now);
+      if (code && outcome.uncertain) recordRedemption(sql, code, input.address, built.txid, satoshis, now, uncapped);
+      if (user && outcome.uncertain) this.recordUserPayout(user, built, input.address, satoshis, now, uncapped);
       // A payout that may have landed counts towards the spend rate, so a
       // flaky relay cannot make the runway look longer than it is.
       if (outcome.uncertain) this.logOutflow(built, now);
@@ -1206,19 +1235,13 @@ export class Treasury extends DurableObject<Env> {
 
     // 4. Commit. Everything below is local bookkeeping for an accepted tx.
     this.recordSpend(built, now);
-    if (apiKey) {
-      // Keys and signed-in people stay out of the per-address and per-IP
-      // ledgers, but not out of the day's budget.
-      this.recordKeyPayout(apiKey, built, input.address, satoshis, now);
-      this.addToBudget(day, satoshis);
-    } else if (user) {
-      this.recordUserPayout(user, built, input.address, satoshis, now);
-      this.addToBudget(day, satoshis);
-    } else if (code) {
-      // Codes stay out of the per-address and per-IP ledgers, but not out of
-      // the day's budget.
-      recordRedemption(sql, code, input.address, built.txid, satoshis, now);
-      this.addToBudget(day, satoshis);
+    if (apiKey || user || code) {
+      // Keys, signed-in people and codes stay out of the per-address and
+      // per-IP ledgers, but not out of the day's budget unless uncapped.
+      if (apiKey) this.recordKeyPayout(apiKey, built, input.address, satoshis, now, uncapped);
+      else if (user) this.recordUserPayout(user, built, input.address, satoshis, now, uncapped);
+      else if (code) recordRedemption(sql, code, input.address, built.txid, satoshis, now, uncapped);
+      if (!uncapped) this.addToBudget(day, satoshis);
     } else {
       sql.exec(
         `INSERT OR REPLACE INTO claims (recipient, day, txid, satoshis, created_at)
@@ -1362,7 +1385,10 @@ export class Treasury extends DurableObject<Env> {
   private authSatsSince(since: number): number {
     const sum = (table: string) =>
       this.ctx.storage.sql
-        .exec<{ total: number | null }>(`SELECT SUM(satoshis) AS total FROM ${table} WHERE created_at >= ?`, since)
+        .exec<{ total: number | null }>(
+          `SELECT SUM(satoshis) AS total FROM ${table} WHERE created_at >= ? AND uncapped = 0`,
+          since,
+        )
         .toArray()[0]?.total ?? 0;
     return sum("key_payouts") + sum("user_payouts");
   }
@@ -1379,7 +1405,7 @@ export class Treasury extends DurableObject<Env> {
     // A key's own pool is named after the first key of its rotations, so
     // rotating never buys a fresh allowance.
     const keyed = sum(
-      `SELECT SUM(satoshis) AS total FROM key_payouts WHERE pool = ? AND created_at >= ?`,
+      `SELECT SUM(satoshis) AS total FROM key_payouts WHERE pool = ? AND created_at >= ? AND uncapped = 0`,
       poolName(pool),
       since,
     );
@@ -1387,10 +1413,24 @@ export class Treasury extends DurableObject<Env> {
     return (
       keyed +
       sum(
-        `SELECT SUM(satoshis) AS total FROM user_payouts WHERE user_id = ? AND created_at >= ?`,
+        `SELECT SUM(satoshis) AS total FROM user_payouts WHERE user_id = ? AND created_at >= ? AND uncapped = 0`,
         pool.owner ?? "",
         since,
       )
+    );
+  }
+
+  /**
+   * Whether a key's owner last signed in verified in `UNCAPPED_EMAIL_DOMAIN`.
+   * Admin-minted keys have no owner and are never uncapped.
+   */
+  private ownerUncapped(key: ApiKeyRow): boolean {
+    const domain = this.config.auth.uncappedDomain;
+    if (!domain || key.owner === null) return false;
+    return (
+      this.ctx.storage.sql
+        .exec(`SELECT 1 FROM users WHERE id = ? AND verified_domain = ?`, key.owner, domain)
+        .toArray().length > 0
     );
   }
 
@@ -1400,17 +1440,19 @@ export class Treasury extends DurableObject<Env> {
     address: string,
     satoshis: number,
     now: number,
+    uncapped: boolean,
   ): void {
     const sql = this.ctx.storage.sql;
     sql.exec(
-      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at, pool)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO key_payouts (key_id, txid, address, satoshis, created_at, pool, uncapped)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       key.id,
       built.txid,
       address,
       satoshis,
       now,
       poolName(keyPool(key)),
+      uncapped ? 1 : 0,
     );
     sql.exec(
       `UPDATE api_keys SET last_used_at = ?, payouts = payouts + 1,
@@ -1427,16 +1469,18 @@ export class Treasury extends DurableObject<Env> {
     address: string,
     satoshis: number,
     now: number,
+    uncapped: boolean,
   ): void {
     this.ctx.storage.sql.exec(
-      `INSERT INTO user_payouts (user_id, email, txid, address, satoshis, created_at)
-       VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO user_payouts (user_id, email, txid, address, satoshis, created_at, uncapped)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
       user.id,
       user.email,
       built.txid,
       address,
       satoshis,
       now,
+      uncapped ? 1 : 0,
     );
   }
 

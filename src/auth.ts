@@ -137,6 +137,19 @@ export function adminHandle(session: Session): string {
   return session.provider === "google" ? `google:${session.email.toLowerCase()}` : session.id;
 }
 
+/**
+ * Whether this sign-in verified `uncappedDomain`. Sessions sealed before the
+ * field existed: a Google one passed the same `hd` check, so its address's
+ * domain counts; a GitHub one does not until its next sign-in.
+ */
+export function sessionUncapped(session: Session, cfg: AuthConfig): boolean {
+  if (!cfg.uncappedDomain) return false;
+  const verified =
+    session.verifiedDomain ??
+    (session.provider === "google" ? session.email.toLowerCase().split("@")[1] : undefined);
+  return verified === cfg.uncappedDomain;
+}
+
 /** Whether `AUTH_ADMINS` names this identity, however old the session. */
 export function isAdminIdentity(session: Session, cfg: AuthConfig): boolean {
   if (cfg.admins.has(adminHandle(session))) return true;
@@ -437,7 +450,14 @@ async function googleIdentity(
   ) {
     return null;
   }
-  return { id: `google:${claims.sub}`, provider: "google", email, name: claims.name || email };
+  // `hd` and the address were both checked against the Workspace domain above.
+  return {
+    id: `google:${claims.sub}`,
+    provider: "google",
+    email,
+    name: claims.name || email,
+    verifiedDomain: cfg.emailDomain,
+  };
 }
 
 // --- GitHub ------------------------------------------------------------------
@@ -502,6 +522,8 @@ async function githubIdentity(
       email,
       name: user.name || user.login,
       login: user.login,
+      // Only a verified address in the domain; org membership alone is not.
+      ...(domainEmail ? { verifiedDomain: cfg.emailDomain } : {}),
     };
   } finally {
     // The token was only ever needed for the reads above.

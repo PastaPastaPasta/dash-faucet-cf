@@ -432,10 +432,11 @@ test("a signed-in request skips the captcha and sends the CSRF token", async ({ 
     turnstile: "error-callback",
     amountLimits: LIMITS,
     headers,
-    me: { authenticated: true, user: { email: "dev@dash.org" }, csrf: "csrf-1", providers: ["google"], loginOrigin: origin },
+    me: { authenticated: true, user: { email: "dev@dash.org" }, csrf: "csrf-1", providers: ["google"], loginOrigin: origin, uncapped: true, maxAmount: 5000 },
   });
   await page.locator("#amountInput").fill("1500");
-  await expect(page.locator("#amountHint")).toContainText("Signed in as dev@dash.org");
+  // The person's own ceiling from /api/me, not the capped one from status.
+  await expect(page.locator("#amountHint")).toContainText("Signed in as dev@dash.org · no captcha, up to 5,000 tDASH");
   await expect(page.locator("#signInBox")).toBeHidden();
   await expect(page.locator("#coreFaucetBtn")).toBeEnabled();
   await expect(page.locator("#coreFaucetBtn")).toHaveText("Get 1,500 tDASH");

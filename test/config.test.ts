@@ -198,6 +198,12 @@ describe("API keys", () => {
 });
 
 describe("login config", () => {
+  it("uncaps only the domain sign-in verifies, and nobody unless asked", () => {
+    expect(resolveConfig(env()).auth.uncappedDomain).toBe("");
+    expect(resolveConfig(env({ UNCAPPED_EMAIL_DOMAIN: " Dash.org " })).auth.uncappedDomain).toBe("dash.org");
+    expect(() => resolveConfig(env({ UNCAPPED_EMAIL_DOMAIN: "gmail.com" }))).toThrow(/UNCAPPED_EMAIL_DOMAIN/);
+  });
+
   it("accepts admin addresses, Workspace domains and GitHub ids, and nothing else", () => {
     const admins = resolveConfig(env({ AUTH_ADMINS: "google:@dash.org, github:42 ,Google:Pasta@Dash.org" })).auth.admins;
     expect([...admins]).toEqual(["google:@dash.org", "github:42", "google:pasta@dash.org"]);

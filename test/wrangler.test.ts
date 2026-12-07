@@ -41,6 +41,9 @@ describe("wrangler.jsonc", () => {
     expect(cfg.codeDailyBudgetSats).toBe(tdash(250));
     expect(cfg.apiKeys.dailySats).toBe(tdash(100));
     expect(cfg.apiKeys.totalDailySats).toBe(tdash(200));
+    expect(cfg.auth.uncappedDomain).toBe("dash.org");
+    // Room for two masternode payouts when the alarm fires.
+    expect(cfg.reserveWarnSats).toBe(tdash(2500));
     // What codes, keys and accounts can never take from the public.
     expect(cfg.dailyBudgetSats - cfg.codeDailyBudgetSats - cfg.apiKeys.totalDailySats).toBe(tdash(50));
     expect(cfg.amounts).toEqual({

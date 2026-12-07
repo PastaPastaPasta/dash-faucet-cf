@@ -13,6 +13,7 @@ import {
   digestEquals,
   hashApiKey,
   parseAmountSats,
+  isMasternodeLevel,
 } from "./apikeys";
 import {
   type Provider,
@@ -28,6 +29,7 @@ import {
   loginResponse,
   readSession,
   sameOrigin,
+  sessionUncapped,
   startLogin,
 } from "./auth";
 import { type Env, type FaucetConfig, resolveConfig, toDash } from "./config";
@@ -168,6 +170,14 @@ async function handleMe(request: Request, cfg: FaucetConfig, env: Env, path: str
         login: session.login ?? null,
       },
       admin: isAdminSession(session, auth),
+      // The most one signed-in payout may be: no daily cap for a verified
+      // UNCAPPED_EMAIL_DOMAIN sign-in.
+      uncapped: sessionUncapped(session, auth),
+      maxAmount: toDash(
+        sessionUncapped(session, auth)
+          ? cfg.apiKeys.maxPerRequestSats
+          : Math.min(cfg.apiKeys.maxPerRequestSats, cfg.apiKeys.dailySats),
+      ),
       adminExpiresAt: adminExpiresAt(session, auth),
       csrf: csrfToken(session, auth),
       sessionExpiresAt: session.exp,
@@ -354,13 +364,17 @@ function codeMaxSats(cfg: FaucetConfig): number {
   return Math.min(cfg.apiKeys.maxPerRequestSats, cfg.codeDailyBudgetSats);
 }
 
+/** Up to the codes' daily slice, or a masternode-level amount, which no daily budget counts. */
 function codeAmount(value: unknown, cfg: FaucetConfig): number | undefined {
   const sats = parseAmountSats(value);
-  return sats !== undefined && sats <= codeMaxSats(cfg) ? sats : undefined;
+  if (sats === undefined) return undefined;
+  return sats <= codeMaxSats(cfg) || (isMasternodeLevel(sats) && sats <= cfg.apiKeys.maxPerRequestSats)
+    ? sats
+    : undefined;
 }
 
 function codeAmountRule(cfg: FaucetConfig): string {
-  return `amount must be a number of DASH from 0.001 to ${toDash(codeMaxSats(cfg))}, the most codes may pay in a day`;
+  return `amount must be a number of DASH from 0.001 to ${toDash(codeMaxSats(cfg))}, the most codes may pay in a day, or from 1000 to 1010 for a masternode collateral`;
 }
 
 /**

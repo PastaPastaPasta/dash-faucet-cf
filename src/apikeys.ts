@@ -24,6 +24,14 @@ export const KEY_TIERS: readonly KeyTier[] = ["trusted", "mn"];
 export const MN_COLLATERAL_SATS = 1000 * COIN;
 
 /** Per-day payout count a new key of each tier gets unless the admin overrides it. */
+/**
+ * One masternode collateral and up to 10 DASH over for its fees: what a payout
+ * of this size is for, so no daily budget blocks it or counts it.
+ */
+export function isMasternodeLevel(satoshis: number): boolean {
+  return satoshis >= MN_COLLATERAL_SATS && satoshis <= MN_COLLATERAL_SATS + 1_000_000_000;
+}
+
 export const DEFAULT_PER_DAY: Record<KeyTier, number | null> = {
   trusted: null,
   mn: 1,

@@ -159,7 +159,8 @@
                 return;
             }
             if (session && !code) {
-                const max = amountLimits?.signedInMax;
+                // Per person: a verified dash.org sign-in has no daily cap.
+                const max = session.maxAmount ?? amountLimits?.signedInMax;
                 setAmountHint(`Signed in as ${session.email} · no captcha` +
                     (max ? `, up to ${max.toLocaleString()} ${coinName}` : ""), "good");
                 return;
@@ -189,7 +190,7 @@
                 const response = await fetch("/api/me", { credentials: "same-origin", signal: AbortSignal.timeout(8000) });
                 const me = await response.json();
                 if (me.authenticated && me.csrf) {
-                    session = { email: me.user.email, csrf: me.csrf };
+                    session = { email: me.user.email, csrf: me.csrf, maxAmount: me.maxAmount };
                 } else {
                     session = null;
                     const provider = (me.providers || [])[0];

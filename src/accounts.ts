@@ -19,6 +19,12 @@ export interface Identity {
   name: string;
   /** GitHub login, for display. */
   login?: string;
+  /**
+   * The email domain the provider verified at this sign-in: the Workspace
+   * domain for Google (its `hd` claim), or for GitHub only when the account
+   * has a verified address there. Absent otherwise.
+   */
+  verifiedDomain?: string;
 }
 
 export interface CodeInfo {
@@ -123,6 +129,22 @@ export function migrateAccounts(
   if (!keyColumns.has("revoked_by")) sql.exec(`ALTER TABLE api_keys ADD COLUMN revoked_by TEXT`);
   // An admin's per-key daily limit in sats; null means the identity's default.
   if (!keyColumns.has("day_sats")) sql.exec(`ALTER TABLE api_keys ADD COLUMN day_sats INTEGER`);
+  // What each person's last sign-in verified. Every Google sign-in so far
+  // passed the Workspace `hd` check, so its address's domain is verified;
+  // GitHub accounts are verified at their next sign-in.
+  const userColumns = new Set(
+    sql
+      .exec<{ name: string }>(`PRAGMA table_info(users)`)
+      .toArray()
+      .map((row) => row.name),
+  );
+  if (!userColumns.has("verified_domain")) {
+    sql.exec(`ALTER TABLE users ADD COLUMN verified_domain TEXT`);
+    sql.exec(
+      `UPDATE users SET verified_domain = lower(substr(email, instr(email, '@') + 1))
+        WHERE provider = 'google' AND instr(email, '@') > 0`,
+    );
+  }
   // The first key of a rotation chain, so a key's own allowance survives rotating it.
   if (!keyColumns.has("pool_id")) sql.exec(`ALTER TABLE api_keys ADD COLUMN pool_id TEXT`);
   const codeColumns = new Set(
@@ -157,10 +179,11 @@ export function migrateAccounts(
 
 export function upsertUser(sql: SqlStorage, who: Identity, now: number): void {
   sql.exec(
-    `INSERT INTO users (id, provider, email, name, login, created_at, last_login_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO users (id, provider, email, name, login, created_at, last_login_at, verified_domain)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET email = excluded.email, name = excluded.name,
-       login = excluded.login, last_login_at = excluded.last_login_at`,
+       login = excluded.login, last_login_at = excluded.last_login_at,
+       verified_domain = excluded.verified_domain`,
     who.id,
     who.provider,
     who.email,
@@ -168,6 +191,7 @@ export function upsertUser(sql: SqlStorage, who: Identity, now: number): void {
     who.login ?? null,
     now,
     now,
+    who.verifiedDomain ?? null,
   );
 }
 
@@ -368,7 +392,7 @@ export function checkCode(
 export function codeSatsSince(sql: SqlStorage, since: number): number {
   const row = sql
     .exec<{ total: number | null }>(
-      `SELECT SUM(satoshis) AS total FROM code_redemptions WHERE created_at >= ?`,
+      `SELECT SUM(satoshis) AS total FROM code_redemptions WHERE created_at >= ? AND uncapped = 0`,
       since,
     )
     .toArray()[0];
@@ -382,15 +406,17 @@ export function recordRedemption(
   txid: string,
   satoshis: number,
   now: number,
+  uncapped = false,
 ): void {
   sql.exec(
-    `INSERT INTO code_redemptions (code_id, address, txid, satoshis, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO code_redemptions (code_id, address, txid, satoshis, created_at, uncapped)
+     VALUES (?, ?, ?, ?, ?, ?)`,
     code.id,
     address,
     txid,
     satoshis,
     now,
+    uncapped ? 1 : 0,
   );
   sql.exec(`UPDATE codes SET redemptions = redemptions + 1 WHERE id = ?`, code.id);
 }
