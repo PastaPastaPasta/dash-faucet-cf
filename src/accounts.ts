@@ -106,6 +106,7 @@ export function migrateAccounts(
       created_at INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS code_redemptions_address ON code_redemptions (code_id, address);
+    CREATE INDEX IF NOT EXISTS code_redemptions_created ON code_redemptions (created_at);
   `);
 
   const keyColumns = new Set(

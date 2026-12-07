@@ -634,6 +634,18 @@ describe("admin", () => {
     expect(tooBig.status).toBe(400);
     expect(tooBig.body.error).toMatch(/to 0\.45, the most codes may pay in a day/);
 
+    // A code made before the slice shrank is refused as too large, not as
+    // used up for today, which would repeat every day.
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+      (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 15_000_000;
+    });
+    const oversized = await redeem("MEETUP-A", 4);
+    expect(oversized.status).toBe(400);
+    expect(oversized.body.error).toMatch(/Codes pay at most 0\.15 DASH a day/);
+    await runInDurableObject(env.TREASURY.get(env.TREASURY.idFromName(TREASURY_ID)), (instance) => {
+      (instance as unknown as { config: { codeDailyBudgetSats: number } }).config.codeDailyBudgetSats = 30_000_000;
+    });
+
     expect((await redeem("MEETUP-A", 1)).status).toBe(200);
     // A different code, but the codes' shared 0.3 slice has only 0.1 left.
     const second = await redeem("MEETUP-B", 2);

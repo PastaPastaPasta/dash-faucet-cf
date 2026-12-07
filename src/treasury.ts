@@ -915,6 +915,13 @@ export class Treasury extends DurableObject<Env> {
           detail: `This code pays at most ${toDash(code.amount_sats)} DASH`,
         };
       }
+      if (satoshis > cfg.codeDailyBudgetSats) {
+        return {
+          ok: false,
+          code: "bad_request",
+          detail: `Codes pay at most ${toDash(cfg.codeDailyBudgetSats)} DASH a day; ask for that much or less`,
+        };
+      }
       // Codes skip the per-IP limits (one venue NAT serves a whole event), so
       // they draw on the global daily budget, and on a slice of it of their
       // own, which together bound what any code can take in a day.
