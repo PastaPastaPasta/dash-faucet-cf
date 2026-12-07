@@ -24,7 +24,7 @@ function mineLast(): Promise<void> {
  * are real timers a few seconds out; taking each one keeps them from firing
  * into the middle of a test, which then runs the follow-up itself.
  */
-function takeAlarm(t: ReturnType<typeof treasury>): Promise<number | null> {
+function takeAlarm(t: Awaited<ReturnType<typeof treasury>>): Promise<number | null> {
   return runInDurableObject(t, async (_, state) => {
     const due = await state.storage.getAlarm();
     await state.storage.deleteAlarm();
@@ -33,7 +33,7 @@ function takeAlarm(t: ReturnType<typeof treasury>): Promise<number | null> {
 }
 
 /** Do what a booked follow-up would, then take whatever it books in turn. */
-async function followUp(t: ReturnType<typeof treasury>) {
+async function followUp(t: Awaited<ReturnType<typeof treasury>>) {
   const result = await t.maintain();
   await takeAlarm(t);
   return result;
@@ -167,7 +167,7 @@ describe("collateral coin", () => {
 });
 
 describe("real-time merging", () => {
-  async function keyFor(t: ReturnType<typeof treasury>, tier: "mn" | "trusted") {
+  async function keyFor(t: Awaited<ReturnType<typeof treasury>>, tier: "mn" | "trusted") {
     const { token } = await t.createApiKey({ label: tier, tier });
     return hashApiKey(token);
   }
