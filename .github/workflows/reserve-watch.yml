@@ -20,7 +20,7 @@ jobs:
       - name: Check faucet.dashhq.org
         run: |
           # No --fail: a low balance answers 503 with the body we need.
-          curl --silent --show-error --max-time 20 --retry 4 --retry-delay 5 \
+          curl --silent --show-error --max-time 20 --retry 4 --retry-all-errors --retry-delay 5 \
             https://faucet.dashhq.org/api/status -o status.json
           node --input-type=module -e '
             import fs from "node:fs";

@@ -770,16 +770,7 @@ export class Treasury extends DurableObject<Env> {
 
   private recordSpend(built: BuiltTx, now: number): void {
     this.lockInputs(built, now);
-    const kept = built.ownOutputs.reduce((sum, out) => sum + out.satoshis, 0);
-    this.ctx.storage.sql.exec(
-      `INSERT INTO outflow_log (created_at, satoshis) VALUES (?, ?)`,
-      now,
-      built.totalIn - kept,
-    );
-    this.ctx.storage.sql.exec(
-      `INSERT OR IGNORE INTO outflow_start (id, started_at) VALUES (1, ?)`,
-      now,
-    );
+    this.logOutflow(built, now);
     // Ours are never coinbases: spare the lookup when the change confirms.
     this.recordVerdict(built.txid, false, now);
     for (const out of built.ownOutputs) {
@@ -791,6 +782,20 @@ export class Treasury extends DurableObject<Env> {
         now,
       );
     }
+  }
+
+  /** What `built` sends away: everything spent that does not come back to us. */
+  private logOutflow(built: BuiltTx, now: number): void {
+    const kept = built.ownOutputs.reduce((sum, out) => sum + out.satoshis, 0);
+    this.ctx.storage.sql.exec(
+      `INSERT INTO outflow_log (created_at, satoshis) VALUES (?, ?)`,
+      now,
+      built.totalIn - kept,
+    );
+    this.ctx.storage.sql.exec(
+      `INSERT OR IGNORE INTO outflow_start (id, started_at) VALUES (1, ?)`,
+      now,
+    );
   }
 
   /**
@@ -1131,6 +1136,9 @@ export class Treasury extends DurableObject<Env> {
         this.addToBudget(day, satoshis);
       }
       if (user && outcome.uncertain) this.recordUserPayout(user, built, input.address, satoshis, now);
+      // A payout that may have landed counts towards the spend rate, so a
+      // flaky relay cannot make the runway look longer than it is.
+      if (outcome.uncertain) this.logOutflow(built, now);
       return outcome.result;
     }
 

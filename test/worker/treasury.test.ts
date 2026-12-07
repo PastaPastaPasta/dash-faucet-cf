@@ -179,6 +179,8 @@ describe("broadcast settlement", () => {
     const snap = await t.snapshot();
     expect(snap.availableUtxos).toBe(0);
     expect(snap.spentToday).toBe(0);
+    // It may have landed, so the runway counts it.
+    expect(snap.outflow.sats).toBeGreaterThanOrEqual(PAYOUT);
   });
 
   it("retries an unresolved broadcast before giving up", async () => {
@@ -237,6 +239,7 @@ describe("broadcast settlement", () => {
     chain.broadcast = { kind: "accept" };
     const snap = await t.snapshot();
     expect(snap.availableUtxos).toBe(1);
+    expect(snap.outflow.sats).toBe(0);
   });
 });
 
