@@ -110,7 +110,8 @@
     maxKeys = me.maxKeys;
     $("account").hidden = false;
     if (me.uncapped) {
-      $("dailyLimitNote").textContent = `Your ${me.emailDomain} sign-in has no daily cap: each request may take up to ${me.keyMaxPerRequest.toLocaleString()}, enough for a masternode's collateral.`;
+      const masternode = me.keyMaxPerRequest >= 1000 ? ", enough for a masternode's collateral" : "";
+      $("dailyLimitNote").textContent = `Your ${me.emailDomain} sign-in has no daily cap: each request may take up to ${me.keyMaxPerRequest.toLocaleString()}${masternode}. Your keys stay uncapped while you sign in here at least every 30 days.`;
     } else {
       $("dailyLimit").textContent = Math.min(me.keyMaxPerRequest, me.dailyLimit);
     }

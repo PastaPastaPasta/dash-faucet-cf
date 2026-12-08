@@ -141,6 +141,10 @@
                 : "Use a voucher or event code.";
         }
 
+        function fundsMasternode(limits) {
+            return Number(limits?.uncappedMax) >= Number(limits?.masternodeMin);
+        }
+
         function setAmountHint(text, tone) {
             const hint = $("amountHint");
             hint.textContent = text;
@@ -181,8 +185,9 @@
                     ? `Up to ${formatAmount(amountLimits.publicMax)} ${coinName} per request`
                     : `${formatAmount(defaultAmount)} ${coinName} per request`;
                 const uncappedMax = canSignIn ? amountLimits.uncappedMax : null;
+                const masternode = fundsMasternode(amountLimits) ? ", enough for a masternode," : "";
                 setAmountHint(uncappedMax
-                    ? `${ceiling}. A dash.org sign-in takes up to ${formatAmount(uncappedMax)} ${coinName} with no daily cap, enough for a masternode; or use a code.`
+                    ? `${ceiling}. Sign in with dash.org for up to ${formatAmount(uncappedMax)} ${coinName} with no daily cap${masternode} or use a code.`
                     : `${ceiling}; more with ${canSignIn ? "a dash.org sign-in or " : ""}a code.`);
             }
         }
@@ -1084,7 +1089,7 @@
                     $("invitationEntry").hidden = Boolean(returnUrl) || !data.invitationsEnabled;
                     $("invitationEntryAvailability").textContent = invitationAvailability(data);
                     $("devEntry").hidden = Boolean(returnUrl) || !data.apiKeysEnabled || !data.accountUrl;
-                    $("devEntryUncapped").hidden = !data.uncappedDomain;
+                    $("devEntryUncapped").hidden = !data.uncappedDomain || !fundsMasternode(data.amountLimits);
                 }
                 if (data.invitationsEnabled && invitationPage) {
                     $("statusBar").textContent = "Mainnet invitations";

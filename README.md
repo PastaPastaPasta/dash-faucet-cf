@@ -161,9 +161,11 @@ Response shapes match the old Python faucet, so existing clients and the
 `amountLimits` and `keyDailyLimit` are in DASH. `signedInMax` and
 `keyDailyLimit` are what a sign-in or key may take a day outside
 `uncappedDomain`. A sign-in verified in `uncappedDomain`, and a key such a
-person owns, has no daily cap: `uncappedMax` per request. A payout from
-`masternodeMin` to `masternodeMax` (a masternode's collateral and its fees) is
-outside every daily budget. `uncappedDomain` and `uncappedMax` are `null` when
+person owns, has no daily cap: `uncappedMax` per request. A code worth
+`masternodeMin` to `masternodeMax` (a masternode's collateral and its fees), or
+an `mn` key's 1000 collateral, is outside every daily budget; any other payout
+of that size still counts against its caps. Both are `null` when API keys are
+off. `uncappedDomain` and `uncappedMax` are `null` when
 `UNCAPPED_EMAIL_DOMAIN` is unset. `reserveWarnSats` is `RESERVE_WARN_SATS`
 (`reserveWarnBelow` is the same in DASH).
 

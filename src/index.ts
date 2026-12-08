@@ -153,8 +153,8 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       // What a captcha buys: up to `turnstileAbove` any proof, up to
       // `publicMax` only Turnstile; beyond that a code or a signed-in account:
       // `signedInMax` a day for most, `uncappedMax` per request for
-      // `uncappedDomain`. A masternode-level payout, from `masternodeMin` to
-      // `masternodeMax`, is outside every daily budget.
+      // `uncappedDomain`. A code worth `masternodeMin` to `masternodeMax`, or an
+      // mn key's collateral, is outside every daily budget.
       amountLimits: {
         turnstileAbove: toDash(cfg.amounts.turnstileAboveSats),
         publicMax: toDash(cfg.amounts.publicMaxSats),
@@ -162,8 +162,10 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
           ? toDash(Math.min(cfg.apiKeys.maxPerRequestSats, cfg.apiKeys.dailySats))
           : null,
         uncappedMax: uncapped ? toDash(cfg.apiKeys.maxPerRequestSats) : null,
-        masternodeMin: toDash(MN_COLLATERAL_SATS),
-        masternodeMax: toDash(MN_LEVEL_MAX_SATS),
+        masternodeMin: cfg.apiKeys.enabled ? toDash(MN_COLLATERAL_SATS) : null,
+        masternodeMax: cfg.apiKeys.enabled
+          ? toDash(Math.max(MN_COLLATERAL_SATS, Math.min(MN_LEVEL_MAX_SATS, cfg.apiKeys.maxPerRequestSats)))
+          : null,
         perIpDaily: cfg.amounts.ipDailySats ? toDash(cfg.amounts.ipDailySats) : null,
       },
       mnCollateralAmount: toDash(MN_COLLATERAL_SATS),

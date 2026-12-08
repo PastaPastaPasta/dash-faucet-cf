@@ -14,7 +14,10 @@ export function reserveCoverage(balance, dailyBudgetSats, currency, runway) {
         const short = days < (Number.isFinite(runway.warnDays) ? runway.warnDays : 7);
         return { state: short || lowReserve || balance < dailyBudget ? "warn" : "good", label: left };
     }
-    return balance >= dailyBudget && !lowReserve
-        ? { state: "good", label: `Covers a day of payouts · ${budget} ${currency}/day` }
-        : { state: "warn", label: `Under a day of payouts · ${budget} ${currency}/day` };
+    if (balance < dailyBudget) return { state: "warn", label: `Under a day of payouts · ${budget} ${currency}/day` };
+    if (lowReserve) {
+        const floor = (runway.warnBelowSats / 100_000_000).toLocaleString(undefined, { maximumFractionDigits: 8 });
+        return { state: "warn", label: `Below the ${floor} ${currency} reserve alarm` };
+    }
+    return { state: "good", label: `Covers a day of payouts · ${budget} ${currency}/day` };
 }
