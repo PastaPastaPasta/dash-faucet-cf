@@ -837,7 +837,7 @@ const KEYS_ME = {
 test("the keys page tells a dash.org sign-in it has no daily cap", async ({ page }) => {
   await openKeys(page, { ...KEYS_ME, uncapped: true, maxAmount: 5000 });
   await expect(page.locator("#dailyLimitNote")).toHaveText(
-    "Your dash.org sign-in has no daily cap: each request may take up to 5,000, enough for a masternode's collateral. Your keys stay uncapped while you sign in here at least every 30 days.");
+    "Your dash.org sign-in has no daily cap: each request may take up to 5,000, enough for a masternode's collateral. Your keys stay uncapped while you sign in here at least every 30 days, unless an admin gives one its own limit.");
 });
 
 test("the keys page quotes the daily cap to a capped sign-in", async ({ page }) => {

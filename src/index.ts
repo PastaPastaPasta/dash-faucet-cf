@@ -98,6 +98,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
     warnBelowSats: cfg.reserveWarnSats,
   });
   const uncapped = cfg.apiKeys.enabled && !!cfg.auth.origin && !!cfg.auth.uncappedDomain;
+  const masternodeCodes = cfg.apiKeys.enabled && cfg.apiKeys.maxPerRequestSats >= MN_COLLATERAL_SATS;
   return json(
     {
       status: low ? "low_balance" : "ok",
@@ -153,8 +154,9 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       // What a captcha buys: up to `turnstileAbove` any proof, up to
       // `publicMax` only Turnstile; beyond that a code or a signed-in account:
       // `signedInMax` a day for most, `uncappedMax` per request for
-      // `uncappedDomain`. A code worth `masternodeMin` to `masternodeMax`, or an
-      // mn key's collateral, is outside every daily budget.
+      // `uncappedDomain`. A code worth `masternodeMin` to `masternodeMax` (null
+      // when no code can pay that much), or an mn key's `mnCollateralAmount`,
+      // is outside every daily budget.
       amountLimits: {
         turnstileAbove: toDash(cfg.amounts.turnstileAboveSats),
         publicMax: toDash(cfg.amounts.publicMaxSats),
@@ -162,10 +164,8 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
           ? toDash(Math.min(cfg.apiKeys.maxPerRequestSats, cfg.apiKeys.dailySats))
           : null,
         uncappedMax: uncapped ? toDash(cfg.apiKeys.maxPerRequestSats) : null,
-        masternodeMin: cfg.apiKeys.enabled ? toDash(MN_COLLATERAL_SATS) : null,
-        masternodeMax: cfg.apiKeys.enabled
-          ? toDash(Math.max(MN_COLLATERAL_SATS, Math.min(MN_LEVEL_MAX_SATS, cfg.apiKeys.maxPerRequestSats)))
-          : null,
+        masternodeMin: masternodeCodes ? toDash(MN_COLLATERAL_SATS) : null,
+        masternodeMax: masternodeCodes ? toDash(Math.min(MN_LEVEL_MAX_SATS, cfg.apiKeys.maxPerRequestSats)) : null,
         perIpDaily: cfg.amounts.ipDailySats ? toDash(cfg.amounts.ipDailySats) : null,
       },
       mnCollateralAmount: toDash(MN_COLLATERAL_SATS),
