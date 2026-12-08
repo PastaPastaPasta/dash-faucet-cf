@@ -436,6 +436,16 @@ test("status advertises uncapped dash.org sign-ins and masternode-level keys", a
   await expect(page.locator("#devEntryUncapped")).toBeVisible();
 });
 
+test("status with no masternode code range claims no masternode funding", async ({ page }) => {
+  await openFaucet(page, {
+    turnstile: "success",
+    amountLimits: { ...LIMITS, signedInMax: 100, uncappedMax: 500, masternodeMin: null, masternodeMax: null },
+    reserve: { apiKeysEnabled: true, uncappedDomain: "dash.org" },
+  });
+  await expect(page.locator("#amountHint")).toContainText("Sign in with dash.org for up to 500 tDASH with no daily cap, or use a code.");
+  await expect(page.locator("#devEntryUncapped")).toBeHidden();
+});
+
 test("a capped sign-in sees its daily ceiling, not the dash.org one", async ({ page }) => {
   await openFaucet(page, {
     turnstile: "success",

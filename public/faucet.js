@@ -142,7 +142,7 @@
         }
 
         function fundsMasternode(limits) {
-            return Number(limits?.uncappedMax) >= Number(limits?.masternodeMin);
+            return limits?.masternodeMin != null && Number(limits.uncappedMax) >= Number(limits.masternodeMin);
         }
 
         function setAmountHint(text, tone) {

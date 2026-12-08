@@ -166,9 +166,10 @@ person owns, has no daily cap: `uncappedMax` per request. A code worth
 an `mn` key's `mnCollateralAmount`, is outside every daily budget; any other
 payout of that size still counts against its caps. `masternodeMin` and
 `masternodeMax` are `null` when API keys are off or `KEY_MAX_PER_REQUEST_SATS`
-is below 1000 DASH, since no code can then pay that much. `uncappedDomain` and `uncappedMax` are `null` when
-`UNCAPPED_EMAIL_DOMAIN` is unset. `reserveWarnSats` is `RESERVE_WARN_SATS`
-(`reserveWarnBelow` is the same in DASH).
+is below 1000 DASH, since no code can then pay that much. `uncappedDomain` and
+`uncappedMax` are `null` when `UNCAPPED_EMAIL_DOMAIN` is unset.
+`reserveWarnSats` is `RESERVE_WARN_SATS` (`reserveWarnBelow` is the same in
+DASH).
 
 Returns `503` with `status: "low_balance"` when the balance is under
 `MIN_BALANCE_SATS`.
