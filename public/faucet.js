@@ -185,9 +185,9 @@
                     ? `Up to ${formatAmount(amountLimits.publicMax)} ${coinName} per request`
                     : `${formatAmount(defaultAmount)} ${coinName} per request`;
                 const uncappedMax = canSignIn ? amountLimits.uncappedMax : null;
-                const masternode = fundsMasternode(amountLimits) ? ", enough for a masternode," : "";
+                const masternode = fundsMasternode(amountLimits) ? ", enough for a masternode" : "";
                 setAmountHint(uncappedMax
-                    ? `${ceiling}. Sign in with dash.org for up to ${formatAmount(uncappedMax)} ${coinName} with no daily cap${masternode} or use a code.`
+                    ? `${ceiling}. Sign in with dash.org for up to ${formatAmount(uncappedMax)} ${coinName} with no daily cap${masternode}, or use a code.`
                     : `${ceiling}; more with ${canSignIn ? "a dash.org sign-in or " : ""}a code.`);
             }
         }
