@@ -1,6 +1,7 @@
 import { INVALID_CODE, parseCodeField } from "./accounts";
 import {
   MN_COLLATERAL_SATS,
+  MN_LEVEL_MAX_SATS,
   bearerToken,
   hashApiKey,
   looksLikeApiKey,
@@ -96,6 +97,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
     low,
     warnBelowSats: cfg.reserveWarnSats,
   });
+  const uncapped = cfg.apiKeys.enabled && !!cfg.auth.origin && !!cfg.auth.uncappedDomain;
   return json(
     {
       status: low ? "low_balance" : "ok",
@@ -133,6 +135,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       runwayDays: runway.runwayDays,
       runwayWarnDays: cfg.runwayWarnDays,
       reserveWarnBelow: toDash(cfg.reserveWarnSats),
+      reserveWarnSats: cfg.reserveWarnSats,
       reserveWarning: runway.warning,
       source: snap.source,
       providers: snap.providers,
@@ -143,16 +146,24 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       accountUrl: cfg.auth.origin ? `${cfg.auth.origin}/keys` : null,
       keyMaxPerRequest: toDash(cfg.apiKeys.maxPerRequestSats),
       // Most one signed-in person (with their own keys) or one admin key may
-      // take per UTC day, unless an admin set that key its own limit.
+      // take per UTC day, unless an admin set that key its own limit. Sign-ins
+      // verified in `uncappedDomain`, and keys they own, have no daily cap.
       keyDailyLimit: cfg.apiKeys.enabled ? toDash(cfg.apiKeys.dailySats) : null,
+      uncappedDomain: uncapped ? cfg.auth.uncappedDomain : null,
       // What a captcha buys: up to `turnstileAbove` any proof, up to
-      // `publicMax` only Turnstile; beyond that a code or a signed-in account.
+      // `publicMax` only Turnstile; beyond that a code or a signed-in account:
+      // `signedInMax` a day for most, `uncappedMax` per request for
+      // `uncappedDomain`. A masternode-level payout, from `masternodeMin` to
+      // `masternodeMax`, is outside every daily budget.
       amountLimits: {
         turnstileAbove: toDash(cfg.amounts.turnstileAboveSats),
         publicMax: toDash(cfg.amounts.publicMaxSats),
         signedInMax: cfg.auth.origin
           ? toDash(Math.min(cfg.apiKeys.maxPerRequestSats, cfg.apiKeys.dailySats))
           : null,
+        uncappedMax: uncapped ? toDash(cfg.apiKeys.maxPerRequestSats) : null,
+        masternodeMin: toDash(MN_COLLATERAL_SATS),
+        masternodeMax: toDash(MN_LEVEL_MAX_SATS),
         perIpDaily: cfg.amounts.ipDailySats ? toDash(cfg.amounts.ipDailySats) : null,
       },
       mnCollateralAmount: toDash(MN_COLLATERAL_SATS),

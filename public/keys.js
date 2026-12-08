@@ -109,7 +109,11 @@
     }
     maxKeys = me.maxKeys;
     $("account").hidden = false;
-    $("dailyLimit").textContent = Math.min(me.keyMaxPerRequest, me.dailyLimit);
+    if (me.uncapped) {
+      $("dailyLimitNote").textContent = `Your ${me.emailDomain} sign-in has no daily cap: each request may take up to ${me.keyMaxPerRequest.toLocaleString()}, enough for a masternode's collateral.`;
+    } else {
+      $("dailyLimit").textContent = Math.min(me.keyMaxPerRequest, me.dailyLimit);
+    }
     $("usageExample").textContent = usage("dfk_…");
     $("createForm").addEventListener("submit", (event) => {
       event.preventDefault();

@@ -59,7 +59,7 @@
         let invitationExpiryTimer = null;
         let invitationsPaused = false;
         let invitationPauseTimer = null;
-        /** From /api/status: `{ turnstileAbove, publicMax, signedInMax }` in DASH. */
+        /** From /api/status: `{ turnstileAbove, publicMax, signedInMax, uncappedMax }` in DASH. */
         let amountLimits = null;
         let defaultAmount = 1;
         /** `{ email, csrf }` when signed in on this host; such requests skip the captcha. */
@@ -161,8 +161,10 @@
             if (session && !code) {
                 // Per person: a verified dash.org sign-in has no daily cap.
                 const max = session.maxAmount ?? amountLimits?.signedInMax;
-                setAmountHint(`Signed in as ${session.email} · no captcha` +
-                    (max ? `, up to ${max.toLocaleString()} ${coinName}` : ""), "good");
+                const reach = !max ? ""
+                    : session.uncapped ? `, no daily cap, up to ${max.toLocaleString()} ${coinName} per request`
+                    : `, up to ${max.toLocaleString()} ${coinName}`;
+                setAmountHint(`Signed in as ${session.email} · no captcha${reach}`, "good");
                 return;
             }
             if (!amountLimits || $("amountRow").hidden) {
@@ -178,7 +180,10 @@
                 const ceiling = amountLimits.publicMax > defaultAmount
                     ? `Up to ${formatAmount(amountLimits.publicMax)} ${coinName} per request`
                     : `${formatAmount(defaultAmount)} ${coinName} per request`;
-                setAmountHint(`${ceiling}; more with ${canSignIn ? "a dash.org sign-in or " : ""}a code.`);
+                const uncappedMax = canSignIn ? amountLimits.uncappedMax : null;
+                setAmountHint(uncappedMax
+                    ? `${ceiling}. A dash.org sign-in takes up to ${formatAmount(uncappedMax)} ${coinName} with no daily cap, enough for a masternode; or use a code.`
+                    : `${ceiling}; more with ${canSignIn ? "a dash.org sign-in or " : ""}a code.`);
             }
         }
 
@@ -190,7 +195,7 @@
                 const response = await fetch("/api/me", { credentials: "same-origin", signal: AbortSignal.timeout(8000) });
                 const me = await response.json();
                 if (me.authenticated && me.csrf) {
-                    session = { email: me.user.email, csrf: me.csrf, maxAmount: me.maxAmount };
+                    session = { email: me.user.email, csrf: me.csrf, maxAmount: me.maxAmount, uncapped: me.uncapped === true };
                 } else {
                     session = null;
                     const provider = (me.providers || [])[0];
@@ -1038,6 +1043,7 @@
                     const coreCoverage = reserveCoverage(balance, data.dailyBudgetSats, corePresentation.currency, {
                         days: data.runwayDays === null ? undefined : Number(data.runwayDays),
                         warnDays: Number(data.runwayWarnDays),
+                        warnBelowSats: Number(data.reserveWarnSats),
                     });
                     $("coreReserve").dataset.state = coreCoverage.state;
                     $("coreReserveCoverage").textContent = coreCoverage.label;
@@ -1078,6 +1084,7 @@
                     $("invitationEntry").hidden = Boolean(returnUrl) || !data.invitationsEnabled;
                     $("invitationEntryAvailability").textContent = invitationAvailability(data);
                     $("devEntry").hidden = Boolean(returnUrl) || !data.apiKeysEnabled || !data.accountUrl;
+                    $("devEntryUncapped").hidden = !data.uncappedDomain;
                 }
                 if (data.invitationsEnabled && invitationPage) {
                     $("statusBar").textContent = "Mainnet invitations";

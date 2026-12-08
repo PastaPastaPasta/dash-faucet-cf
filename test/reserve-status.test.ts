@@ -33,4 +33,10 @@ describe('reserve coverage at the reported daily payout budget', () => {
   it('falls back to the budget when there is no runway yet', () => {
     expect(reserveCoverage(1, 100_000_000, 'tDASH', { days: undefined, warnDays: 7 }).label).toBe('Covers a day of payouts · 1 tDASH/day');
   });
+
+  it('warns below the reserve threshold, however long the runway', () => {
+    expect(reserveCoverage(2400, 50_000_000_000, 'tDASH', { days: 30, warnDays: 7, warnBelowSats: 250_000_000_000 }).state).toBe('warn');
+    expect(reserveCoverage(2600, 50_000_000_000, 'tDASH', { days: 30, warnDays: 7, warnBelowSats: 250_000_000_000 }).state).toBe('good');
+    expect(reserveCoverage(2400, 50_000_000_000, 'tDASH', { warnBelowSats: 250_000_000_000 }).state).toBe('warn');
+  });
 });

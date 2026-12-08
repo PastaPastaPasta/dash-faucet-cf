@@ -146,9 +146,26 @@ Response shapes match the old Python faucet, so existing clients and the
   "capEndpoint": "https://faucet.example/cap/v1/",
   "hardCapEndpoint": "https://faucet.example/cap/hard/",
   "rateLimits": { "soft": 3, "turnstile": 10, "hard": 25 },
+  "reserveWarnSats": 250000000000,
+  "reserveWarning": null,
+  "keyDailyLimit": 100,
+  "uncappedDomain": "dash.org",
+  "amountLimits": {
+    "turnstileAbove": 2, "publicMax": 25, "signedInMax": 100, "uncappedMax": 5000,
+    "masternodeMin": 1000, "masternodeMax": 1010, "perIpDaily": 25
+  },
   "providers": [{ "name": "insight", "ok": true, "height": 1540992, "error": null }]
 }
 ```
+
+`amountLimits` and `keyDailyLimit` are in DASH. `signedInMax` and
+`keyDailyLimit` are what a sign-in or key may take a day outside
+`uncappedDomain`. A sign-in verified in `uncappedDomain`, and a key such a
+person owns, has no daily cap: `uncappedMax` per request. A payout from
+`masternodeMin` to `masternodeMax` (a masternode's collateral and its fees) is
+outside every daily budget. `uncappedDomain` and `uncappedMax` are `null` when
+`UNCAPPED_EMAIL_DOMAIN` is unset. `reserveWarnSats` is `RESERVE_WARN_SATS`
+(`reserveWarnBelow` is the same in DASH).
 
 Returns `503` with `status: "low_balance"` when the balance is under
 `MIN_BALANCE_SATS`.

@@ -15,6 +15,7 @@ import {
   parseAmountSats,
   isMasternodeLevel,
   MN_COLLATERAL_SATS,
+  MN_LEVEL_MAX_SATS,
 } from "./apikeys";
 import {
   type Provider,
@@ -379,7 +380,7 @@ function codeAmount(value: unknown, cfg: FaucetConfig): number | undefined {
 
 function codeAmountRule(cfg: FaucetConfig): string {
   const base = `amount must be a number of DASH from 0.001 to ${toDash(codeMaxSats(cfg))}, the most codes may pay in a day`;
-  const top = Math.min(MN_COLLATERAL_SATS + 1_000_000_000, cfg.apiKeys.maxPerRequestSats);
+  const top = Math.min(MN_LEVEL_MAX_SATS, cfg.apiKeys.maxPerRequestSats);
   return top < MN_COLLATERAL_SATS ? base : `${base}, or from 1000 to ${toDash(top)} for a masternode collateral`;
 }
 
