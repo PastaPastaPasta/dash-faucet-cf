@@ -57,7 +57,16 @@ describe("requested amounts", () => {
   it("are published in status", async () => {
     const res = await SELF.fetch("https://faucet.test/api/status");
     const body = (await res.json()) as Record<string, any>;
-    expect(body.amountLimits).toEqual({ turnstileAbove: 0.2, publicMax: 0.4, signedInMax: 0.2, perIpDaily: 0.6 });
+    expect(body.amountLimits).toEqual({
+      turnstileAbove: 0.2,
+      publicMax: 0.4,
+      signedInMax: 0.2,
+      uncappedMax: 2000,
+      masternodeMin: 1000,
+      masternodeMax: 1010,
+      perIpDaily: 0.6,
+    });
+    expect(body).toMatchObject({ uncappedDomain: "dash.org", keyDailyLimit: 0.2, reserveWarnSats: 0, reserveWarnBelow: 0 });
   });
 
   it("report the measured spend rate and runway in status", async () => {

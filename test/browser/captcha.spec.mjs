@@ -426,6 +426,36 @@ test("amounts above the public maximum ask for a sign-in or a code", async ({ pa
   expect(requests).toEqual([{ address: ADDRESS, turnstileToken: "web-token", amount: 500, code: "meetup-code" }]);
 });
 
+test("status advertises uncapped dash.org sign-ins and masternode-level keys", async ({ page }) => {
+  await openFaucet(page, {
+    turnstile: "success",
+    amountLimits: { ...LIMITS, signedInMax: 100, uncappedMax: 5000, masternodeMin: 1000, masternodeMax: 1010 },
+    reserve: { apiKeysEnabled: true, uncappedDomain: "dash.org" },
+  });
+  await expect(page.locator("#amountHint")).toContainText("Sign in with dash.org for up to 5,000 tDASH with no daily cap, enough for a masternode, or use a code.");
+  await expect(page.locator("#devEntryUncapped")).toBeVisible();
+});
+
+test("status with no masternode code range claims no masternode funding", async ({ page }) => {
+  await openFaucet(page, {
+    turnstile: "success",
+    amountLimits: { ...LIMITS, signedInMax: 100, uncappedMax: 500, masternodeMin: null, masternodeMax: null },
+    reserve: { apiKeysEnabled: true, uncappedDomain: "dash.org" },
+  });
+  await expect(page.locator("#amountHint")).toContainText("Sign in with dash.org for up to 500 tDASH with no daily cap, or use a code.");
+  await expect(page.locator("#devEntryUncapped")).toBeHidden();
+});
+
+test("a capped sign-in sees its daily ceiling, not the dash.org one", async ({ page }) => {
+  await openFaucet(page, {
+    turnstile: "success",
+    amountLimits: { ...LIMITS, signedInMax: 100, uncappedMax: 5000 },
+    me: { authenticated: true, user: { email: "dev@github.test" }, csrf: "csrf-1", providers: ["github"], loginOrigin: origin, uncapped: false, maxAmount: 100 },
+  });
+  await page.locator("#amountInput").fill("50");
+  await expect(page.locator("#amountHint")).toHaveText("Signed in as dev@github.test · no captcha, up to 100 tDASH");
+});
+
 test("a signed-in request skips the captcha and sends the CSRF token", async ({ page }) => {
   const headers = [];
   const requests = await openFaucet(page, {
@@ -436,7 +466,7 @@ test("a signed-in request skips the captcha and sends the CSRF token", async ({ 
   });
   await page.locator("#amountInput").fill("1500");
   // The person's own ceiling from /api/me, not the capped one from status.
-  await expect(page.locator("#amountHint")).toContainText("Signed in as dev@dash.org · no captcha, up to 5,000 tDASH");
+  await expect(page.locator("#amountHint")).toContainText("Signed in as dev@dash.org · no captcha, no daily cap, up to 5,000 tDASH per request");
   await expect(page.locator("#signInBox")).toBeHidden();
   await expect(page.locator("#coreFaucetBtn")).toBeEnabled();
   await expect(page.locator("#coreFaucetBtn")).toHaveText("Get 1,500 tDASH");
@@ -792,4 +822,35 @@ test("the invitations status line sits inside its sources block, not above an em
   const [status, source] = await Promise.all([page.locator("#statusBar").boundingBox(), page.locator("#statusSource").boundingBox()]);
   const gap = source.y >= status.y + status.height ? source.y - (status.y + status.height) : 0;
   expect(gap).toBeLessThan(16);
+});
+
+async function openKeys(page, me) {
+  await page.route(`${origin}/**`, async (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === "/api/me") return route.fulfill({ json: me });
+    if (path === "/api/me/keys") return route.fulfill({ json: { keys: [] } });
+    if (path.startsWith("/api/")) return route.fulfill({ status: 404, json: {} });
+    return route.fulfill({
+      contentType: /\.m?js$/.test(path) ? "text/javascript" : path.endsWith(".css") ? "text/css" : path.endsWith(".woff2") ? "font/woff2" : path.endsWith(".svg") ? "image/svg+xml" : "text/html",
+      body: await readFile(new URL(`../../public${path === "/keys" ? "/keys.html" : path}`, import.meta.url)),
+    });
+  });
+  await page.goto(`${origin}/keys`);
+}
+
+const KEYS_ME = {
+  authenticated: true, providers: ["google"], loginOrigin: origin, emailDomain: "dash.org",
+  user: { id: "google:1", provider: "google", email: "dev@dash.org", name: "Dev" },
+  csrf: "csrf-1", maxKeys: 5, keyMaxPerRequest: 5000, dailyLimit: 100, keyTtlDays: 0,
+};
+
+test("the keys page tells a dash.org sign-in it has no daily cap", async ({ page }) => {
+  await openKeys(page, { ...KEYS_ME, uncapped: true, maxAmount: 5000 });
+  await expect(page.locator("#dailyLimitNote")).toHaveText(
+    "Your dash.org sign-in has no daily cap: each request may take up to 5,000, enough for a masternode's collateral. Your keys stay uncapped while you sign in here at least every 30 days, unless an admin gives one its own limit.");
+});
+
+test("the keys page quotes the daily cap to a capped sign-in", async ({ page }) => {
+  await openKeys(page, { ...KEYS_ME, user: { ...KEYS_ME.user, provider: "github", email: "dev@github.test" }, uncapped: false, maxAmount: 100 });
+  await expect(page.locator("#dailyLimitNote")).toHaveText("Together, your keys and the faucet page pay you at most 100 a day (UTC).");
 });

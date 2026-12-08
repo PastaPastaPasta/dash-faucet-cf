@@ -27,8 +27,10 @@ export const MN_COLLATERAL_SATS = 1000 * COIN;
  * One masternode collateral and up to 10 DASH over for its fees: what a payout
  * of this size is for, so no daily budget blocks it or counts it.
  */
+export const MN_LEVEL_MAX_SATS = MN_COLLATERAL_SATS + 10 * COIN;
+
 export function isMasternodeLevel(satoshis: number): boolean {
-  return satoshis >= MN_COLLATERAL_SATS && satoshis <= MN_COLLATERAL_SATS + 1_000_000_000;
+  return satoshis >= MN_COLLATERAL_SATS && satoshis <= MN_LEVEL_MAX_SATS;
 }
 
 /** Per-day payout count a new key of each tier gets unless the admin overrides it. */
