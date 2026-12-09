@@ -210,6 +210,22 @@ describe("ChainClient failover", () => {
     expect(insightStatus).toBe(2);
   });
 
+  it("does not ask a UTXO source that timed out again", async () => {
+    let insightStatus = 0;
+    mockFetch((url, init) => {
+      if (url.includes("i/insight-api/status")) {
+        insightStatus += 1;
+        return new Promise<Response>((_resolve, reject) =>
+          init.signal?.addEventListener("abort", () => reject(init.signal!.reason)),
+        );
+      }
+      if (url.includes("insight-api") || url.includes("h/api")) return new Response("down", { status: 503 });
+      return ok({ result: 100, error: null, id: 1 });
+    });
+    await expect(new ChainClient(SPECS).getUtxos(ADDR)).rejects.toBeInstanceOf(AllProvidersFailedError);
+    expect(insightStatus).toBe(1);
+  }, 10_000);
+
   it("carries the provider statuses on a failure", async () => {
     mockFetch((url) => {
       if (url.includes("insight-api") || url.includes("h/api")) return new Response("down", { status: 503 });

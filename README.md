@@ -110,7 +110,8 @@ Height checks and lookups get 2.5 s each. A UTXO listing gets 8 s and one retry
 on the preferred provider: its size grows with the coin count (~240 KB for the
 testnet faucet's ~870 coins), and under the shared 2.5 s budget insight's slow
 tail turned into intermittent "Chain providers unavailable" errors. A UTXO
-source whose height check fails gets a second one before it is written off.
+source whose height check fails quickly gets a second one before it is written
+off; one that timed out does not, so a hanging insight does not double the wait.
 
 Testnet has one UTXO source, insight: DAPI keeps no address index, and its Core
 RPC sits on a dead fork. So the Treasury keeps the last UTXO set a provider
@@ -120,7 +121,8 @@ masks what it spent since and adds the change it is waiting on, so an old set
 can only miss coins that arrived after it. `/api/status` then says
 `degraded: true`, `source: "cache:insight"`, how old the set is
 (`utxoAgeSeconds`), and which provider is failing (`providers`). Past 15
-minutes it answers `503` as before.
+minutes it answers `503` as before. `invitationDegraded` says the same for the
+invitation treasury.
 
 ### The UTXO pool
 

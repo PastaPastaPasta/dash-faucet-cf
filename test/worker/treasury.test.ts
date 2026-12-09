@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { FakeChain } from "./fakechain";
+import { FakeChain, parseTx } from "./fakechain";
 import { RECIPIENT } from "../fixtures";
 
 const chain = new FakeChain();
@@ -67,6 +67,20 @@ describe("an insight outage", () => {
 
     chain.insightDown = false;
     expect((await t.snapshot()).source).toBe("insight");
+  });
+
+  it("spends different coins on consecutive payouts from the same old set", async () => {
+    const t = treasury();
+    await t.snapshot();
+    chain.insightDown = true;
+    expect((await t.payout(recipient(33))).ok).toBe(true);
+    expect((await t.payout(recipient(34))).ok).toBe(true);
+    const [first, second] = chain.broadcastAttempts
+      .map((a) => a.hex)
+      .filter((hex, i, all) => all.indexOf(hex) === i)
+      .map((hex) => parseTx(hex).inputs.map((input) => `${input.txid}:${input.vout}`));
+    expect(first.length).toBeGreaterThan(0);
+    expect(second.filter((input) => first.includes(input))).toEqual([]);
   });
 
   it("still fails with no set from the last 15 minutes", async () => {

@@ -189,6 +189,7 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
             invitationDepositAddress: invitationSnap.address,
             invitationBalance: toDash(invitationSnap.balanceSats),
             invitationBalanceSats: invitationSnap.balanceSats,
+            invitationDegraded: invitationSnap.utxosCachedAt !== null,
             invitationsUnfunded: invitationsUnfunded(
               invitationSnap.invitations,
               invitationSnap.balanceSats,

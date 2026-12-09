@@ -194,14 +194,17 @@ export class ChainClient {
     return candidates.length > 0 ? Math.max(...candidates) : null;
   }
 
-  private async heights(providers: ChainProvider[]): Promise<ProviderStatus[]> {
+  /** `timedOut`, when given, collects the providers whose probe hit its deadline. */
+  private async heights(providers: ChainProvider[], timedOut?: Set<ChainProvider>): Promise<ProviderStatus[]> {
     return Promise.all(
       providers.map(async (p): Promise<ProviderStatus> => {
+        const signal = this.signal();
         try {
-          const height = await p.getHeight(this.signal());
+          const height = await p.getHeight(signal);
           return { name: p.name, ok: true, height, error: null };
         } catch (err) {
           this.bench(p);
+          if (signal.aborted) timedOut?.add(p);
           return { name: p.name, ok: false, height: null, error: describeError(err) };
         }
       }),
@@ -213,14 +216,16 @@ export class ChainClient {
    * no DAPI source among them answered. Never throws. `providers` is
    * index-aligned with `statuses`.
    */
-  private async surveyWith(): Promise<{ providers: ChainProvider[]; statuses: ProviderStatus[] }> {
+  private async surveyWith(
+    timedOut?: Set<ChainProvider>,
+  ): Promise<{ providers: ChainProvider[]; statuses: ProviderStatus[] }> {
     const providers = await this.active();
-    const statuses = await this.heights(providers);
+    const statuses = await this.heights(providers, timedOut);
     const dapiAnswered = providers.some((p, i) => ChainClient.isDapi(p) && statuses[i].ok);
     if (dapiAnswered || this.fallback.length === 0) return { providers, statuses };
     return {
       providers: [...providers, ...this.fallback],
-      statuses: [...statuses, ...(await this.heights(this.fallback))],
+      statuses: [...statuses, ...(await this.heights(this.fallback, timedOut))],
     };
   }
 
@@ -235,12 +240,14 @@ export class ChainClient {
    * stops us from spending coins that another provider already knows are gone.
    */
   async getUtxos(address: string): Promise<UtxoSnapshot> {
-    const { providers, statuses } = await this.surveyWith();
-    // A UTXO source that missed the survey gets one more height probe: it is
-    // usually the only one, and one dropped request should not take it out.
+    const timedOut = new Set<ChainProvider>();
+    const { providers, statuses } = await this.surveyWith(timedOut);
+    // A UTXO source that failed the survey quickly gets one more height probe:
+    // it is usually the only one, and one dropped request should not take it
+    // out. One that timed out does not, for the same reason as below.
     await Promise.all(
       providers.map(async (provider, i) => {
-        if (!provider.canReadUtxos || statuses[i].ok) return;
+        if (!provider.canReadUtxos || statuses[i].ok || timedOut.has(provider)) return;
         try {
           const height = await provider.getHeight(this.signal());
           statuses[i] = { name: provider.name, ok: true, height, error: null };

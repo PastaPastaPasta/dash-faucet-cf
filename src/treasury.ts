@@ -444,6 +444,8 @@ export class Treasury extends DurableObject<Env> {
   private chain: ChainClient;
   private keyPromise: Promise<FaucetKey> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
+  /** What `utxo_cache` holds per address, so an unchanged set is not rewritten. */
+  private readonly cachedUtxos = new Map<string, string>();
 
   constructor(
     ctx: DurableObjectState,
@@ -809,17 +811,9 @@ export class Treasury extends DurableObject<Env> {
    */
   private async chainUtxos(address: string, now: number): Promise<UtxoSnapshot> {
     const sql = this.ctx.storage.sql;
+    let snapshot: UtxoSnapshot;
     try {
-      const snapshot = await this.chain.getUtxos(address);
-      sql.exec(
-        `INSERT OR REPLACE INTO utxo_cache (address, utxos, source, tip_height, fetched_at) VALUES (?, ?, ?, ?, ?)`,
-        address,
-        JSON.stringify(snapshot.utxos),
-        snapshot.source,
-        snapshot.tipHeight,
-        now,
-      );
-      return snapshot;
+      snapshot = await this.chain.getUtxos(address);
     } catch (err) {
       if (!(err instanceof AllProvidersFailedError)) throw err;
       const row = sql
@@ -839,6 +833,33 @@ export class Treasury extends DurableObject<Env> {
         cachedAt: row.fetched_at,
       };
     }
+    // Caching is best effort: it must never fail a read that succeeded.
+    try {
+      const utxos = JSON.stringify(snapshot.utxos);
+      if (this.cachedUtxos.get(address) === utxos) {
+        sql.exec(
+          `UPDATE utxo_cache SET source = ?, tip_height = ?, fetched_at = ? WHERE address = ?`,
+          snapshot.source,
+          snapshot.tipHeight,
+          now,
+          address,
+        );
+      } else {
+        sql.exec(
+          `INSERT OR REPLACE INTO utxo_cache (address, utxos, source, tip_height, fetched_at) VALUES (?, ?, ?, ?, ?)`,
+          address,
+          utxos,
+          snapshot.source,
+          snapshot.tipHeight,
+          now,
+        );
+        this.cachedUtxos.set(address, utxos);
+      }
+    } catch (err) {
+      this.cachedUtxos.delete(address);
+      console.warn(`treasury: cannot cache the UTXO set: ${describeError(err)}`);
+    }
+    return snapshot;
   }
 
   /**
@@ -1949,7 +1970,8 @@ export class Treasury extends DurableObject<Env> {
             (this.config.collateralCoins === 0 || u.satoshis < COLLATERAL_COIN_SATS),
         ).length,
         collateralUtxos: view.utxos.filter((u) => u.satoshis >= COLLATERAL_COIN_SATS).length,
-        blockHeight: view.tipHeight,
+        // A cached set carries its old tip; the live survey may know better.
+        blockHeight: Math.max(view.tipHeight, ...view.statuses.map((s) => s.height ?? 0)),
         source: view.source,
         providers: view.statuses,
         utxosCachedAt: view.cachedAt ?? null,
