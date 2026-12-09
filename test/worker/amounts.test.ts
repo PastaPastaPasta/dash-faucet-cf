@@ -69,6 +69,29 @@ describe("requested amounts", () => {
     expect(body).toMatchObject({ uncappedDomain: "dash.org", keyDailyLimit: 0.2, reserveWarnSats: 0, reserveWarnBelow: 0 });
   });
 
+  it("degrade instead of failing while insight is down", async () => {
+    const status = async () => {
+      const res = await SELF.fetch("https://faucet.test/api/status");
+      return { code: res.status, body: (await res.json()) as Record<string, any> };
+    };
+    const healthy = await status();
+    expect(healthy.code).toBe(200);
+    expect(healthy.body).toMatchObject({ status: "ok", degraded: false, utxoAgeSeconds: null, source: "insight" });
+
+    chain.insightDown = true;
+    try {
+      const down = await status();
+      expect(down.code).toBe(200);
+      expect(down.body).toMatchObject({ status: "ok", degraded: true, source: "cache:insight", balance: healthy.body.balance });
+      expect(down.body.utxoAgeSeconds).toBeGreaterThanOrEqual(0);
+      expect(down.body.providers.find((p: { name: string }) => p.name === "insight")).toMatchObject({ ok: false });
+      const paid = await post("/api/core-faucet", { address: await address(9), turnstileToken: "ok" });
+      expect(paid.status).toBe(200);
+    } finally {
+      chain.insightDown = false;
+    }
+  });
+
   it("report the measured spend rate and runway in status", async () => {
     const status = async () =>
       (await (await SELF.fetch("https://faucet.test/api/status")).json()) as Record<string, any>;

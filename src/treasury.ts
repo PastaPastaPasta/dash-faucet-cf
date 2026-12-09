@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 import DashTx from "dashtx";
-import { ChainClient, ProviderStatus, Utxo, UtxoSnapshot } from "./chain";
+import { AllProvidersFailedError, ChainClient, ProviderStatus, Utxo, UtxoSnapshot } from "./chain";
 import {
   COIN,
   Env,
@@ -97,6 +97,8 @@ const SPENT_STALE_MS = 24 * HOUR_MS;
  * an input that no longer exists. Prefer to drop early.
  */
 const PENDING_TTL_MS = HOUR_MS;
+/** How old a UTXO set may be and still stand in for the providers' answer. */
+const UTXO_CACHE_MAX_AGE_MS = 15 * 60_000;
 /**
  * Core spends a coinbase output only once the spending block is 100 past it.
  * One block more than that, so a relay a block behind our tip agrees too.
@@ -318,6 +320,8 @@ export interface Snapshot {
   blockHeight: number;
   source: string;
   providers: ProviderStatus[];
+  /** When the UTXO set was fetched, if no provider could give one now. */
+  utxosCachedAt: number | null;
   spentToday: number;
   /** Everything that left the faucet (payouts and fees) in the trailing window. */
   outflow: { sats: number; windowMs: number };
@@ -563,6 +567,15 @@ export class Treasury extends DurableObject<Env> {
         satoshis   INTEGER NOT NULL,
         created_at INTEGER NOT NULL
       );
+      -- The last UTXO set a provider gave, per address: what payouts and
+      -- status read for a few minutes when every UTXO source is down.
+      CREATE TABLE IF NOT EXISTS utxo_cache (
+        address    TEXT    PRIMARY KEY,
+        utxos      TEXT    NOT NULL,
+        source     TEXT    NOT NULL,
+        tip_height INTEGER NOT NULL,
+        fetched_at INTEGER NOT NULL
+      );
     `);
 
     const columns = new Set(
@@ -746,14 +759,15 @@ export class Treasury extends DurableObject<Env> {
    * it knows about transactions they have not indexed yet.
    */
   private async spendableUtxos(key: FaucetKey, now: number): Promise<UtxoSnapshot> {
-    const snapshot = await this.chain.getUtxos(key.address);
+    const snapshot = await this.chainUtxos(key.address, now);
     const sql = this.ctx.storage.sql;
     const immature = await this.immatureTxids(snapshot, now);
 
     const confirmed = new Set(
       snapshot.utxos.map((u) => outpointKey(u.txid, u.outputIndex)),
     );
-    this.reconcile(confirmed, now);
+    // An old set cannot say which of our spends have landed since.
+    if (snapshot.cachedAt === undefined) this.reconcile(confirmed, now);
 
     const spent = new Set<string>();
     for (const row of sql.exec<{ txid: string; vout: number }>(
@@ -785,6 +799,46 @@ export class Treasury extends DurableObject<Env> {
       ...snapshot,
       utxos: [...merged.values()].filter((u) => !immature.has(u.txid)),
     };
+  }
+
+  /**
+   * The providers' UTXO set, or, when none of them can give one, the last set
+   * they gave within UTXO_CACHE_MAX_AGE_MS. Only this faucet spends these
+   * coins, and the `spent` and `pending` ledgers already cover what it did
+   * since, so an old set can only miss coins that arrived after it.
+   */
+  private async chainUtxos(address: string, now: number): Promise<UtxoSnapshot> {
+    const sql = this.ctx.storage.sql;
+    try {
+      const snapshot = await this.chain.getUtxos(address);
+      sql.exec(
+        `INSERT OR REPLACE INTO utxo_cache (address, utxos, source, tip_height, fetched_at) VALUES (?, ?, ?, ?, ?)`,
+        address,
+        JSON.stringify(snapshot.utxos),
+        snapshot.source,
+        snapshot.tipHeight,
+        now,
+      );
+      return snapshot;
+    } catch (err) {
+      if (!(err instanceof AllProvidersFailedError)) throw err;
+      const row = sql
+        .exec<{ utxos: string; source: string; tip_height: number; fetched_at: number }>(
+          `SELECT utxos, source, tip_height, fetched_at FROM utxo_cache WHERE address = ? AND fetched_at >= ?`,
+          address,
+          now - UTXO_CACHE_MAX_AGE_MS,
+        )
+        .toArray()[0];
+      if (!row) throw err;
+      console.warn(`treasury: UTXO sources down, using the set from ${row.source} at ${new Date(row.fetched_at).toISOString()}: ${err.message}`);
+      return {
+        utxos: JSON.parse(row.utxos) as Utxo[],
+        source: `cache:${row.source}`,
+        tipHeight: row.tip_height,
+        statuses: err.statuses ?? [],
+        cachedAt: row.fetched_at,
+      };
+    }
   }
 
   /**
@@ -1898,6 +1952,7 @@ export class Treasury extends DurableObject<Env> {
         blockHeight: view.tipHeight,
         source: view.source,
         providers: view.statuses,
+        utxosCachedAt: view.cachedAt ?? null,
         spentToday: this.spentToday(utcDay(now)),
         outflow: this.outflow(now),
         invitations: this.invitationCounts(),

@@ -31,7 +31,63 @@ beforeEach(() => {
   chain.broadcastAttempts.length = 0;
   chain.txLookups.length = 0;
   chain.txLookupDown = false;
+  chain.insightDown = false;
+  chain.insightBlips = 0;
   chain.install();
+});
+
+describe("an insight outage", () => {
+  it("survives one dropped status request with a second height probe", async () => {
+    const t = treasury();
+    chain.insightBlips = 1;
+    const snap = await t.snapshot();
+    expect(snap.source).toBe("insight");
+    expect(snap.utxosCachedAt).toBeNull();
+    expect((await t.payout(recipient(30))).ok).toBe(true);
+  });
+
+  it("keeps status and payouts on the last UTXO set, and says so", async () => {
+    const t = treasury();
+    const before = await t.snapshot();
+    expect(before.utxosCachedAt).toBeNull();
+
+    chain.insightDown = true;
+    const during = await t.snapshot();
+    expect(during.source).toBe("cache:insight");
+    expect(during.utxosCachedAt).not.toBeNull();
+    expect(during.balanceSats).toBe(before.balanceSats);
+    expect(during.providers.find((p) => p.name === "insight")).toMatchObject({ ok: false });
+
+    const paid = await t.payout(recipient(31));
+    expect(paid.ok).toBe(true);
+    // The coin it spent stays spent: the old set is never trusted over our ledger.
+    const after = await t.snapshot();
+    expect(after.balanceSats).toBeLessThan(before.balanceSats - PAYOUT);
+    expect(after.source).toBe("cache:insight");
+
+    chain.insightDown = false;
+    expect((await t.snapshot()).source).toBe("insight");
+  });
+
+  it("still fails with no set from the last 15 minutes", async () => {
+    const fresh = treasury();
+    chain.insightDown = true;
+    await runInDurableObject(fresh, async (instance) => {
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
+    expect(await fresh.payout(recipient(32))).toMatchObject({ ok: false, code: "chain_unavailable" });
+
+    chain.insightDown = false;
+    const t = treasury();
+    await t.snapshot();
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(`UPDATE utxo_cache SET fetched_at = ?`, Date.now() - 16 * 60_000);
+    });
+    chain.insightDown = true;
+    await runInDurableObject(t, async (instance) => {
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
+  });
 });
 
 describe("payout", () => {

@@ -140,6 +140,10 @@ async function handleStatus(request: Request, env: Env): Promise<Response> {
       reserveWarning: runway.warning,
       source: snap.source,
       providers: snap.providers,
+      // No UTXO source answered: balance and payouts run on the last set one
+      // gave, `utxoAgeSeconds` old, and `providers` says which are failing.
+      degraded: snap.utxosCachedAt !== null,
+      utxoAgeSeconds: snap.utxosCachedAt === null ? null : Math.round((Date.now() - snap.utxosCachedAt) / 1000),
       dryRun: cfg.dryRun,
       // API keys (`Authorization: Bearer dfk_…`) skip the captcha; see README.
       apiKeysEnabled: cfg.apiKeys.enabled,

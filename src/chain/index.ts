@@ -51,6 +51,8 @@ export interface UtxoSnapshot {
   /** Best height seen across all providers. */
   tipHeight: number;
   statuses: ProviderStatus[];
+  /** Set when no provider answered and this is the last good set, fetched then. */
+  cachedAt?: number;
 }
 
 export interface BroadcastResult {
@@ -67,6 +69,8 @@ export class AllProvidersFailedError extends Error {
   constructor(
     readonly operation: string,
     readonly errors: string[],
+    /** The providers as surveyed, when the failure came after a survey. */
+    readonly statuses?: ProviderStatus[],
   ) {
     super(`all providers failed for ${operation}: ${errors.join(" | ")}`);
     this.name = "AllProvidersFailedError";
@@ -232,11 +236,25 @@ export class ChainClient {
    */
   async getUtxos(address: string): Promise<UtxoSnapshot> {
     const { providers, statuses } = await this.surveyWith();
+    // A UTXO source that missed the survey gets one more height probe: it is
+    // usually the only one, and one dropped request should not take it out.
+    await Promise.all(
+      providers.map(async (provider, i) => {
+        if (!provider.canReadUtxos || statuses[i].ok) return;
+        try {
+          const height = await provider.getHeight(this.signal());
+          statuses[i] = { name: provider.name, ok: true, height, error: null };
+        } catch (err) {
+          statuses[i] = { ...statuses[i], error: describeError(err) };
+        }
+      }),
+    );
     const tipHeight = this.tipHeight(providers, statuses);
     if (tipHeight === null) {
       throw new AllProvidersFailedError(
         "getHeight",
         statuses.map((s) => s.error ?? "unknown"),
+        statuses,
       );
     }
 
@@ -279,7 +297,7 @@ export class ChainClient {
       }
     }
 
-    throw new AllProvidersFailedError("getUtxos", errors);
+    throw new AllProvidersFailedError("getUtxos", errors, statuses);
   }
 
   /**
