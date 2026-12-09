@@ -85,6 +85,10 @@ export class FakeChain {
   readonly txLookups: string[] = [];
   /** When true, insight's transaction lookup answers 503. */
   txLookupDown = false;
+  /** When true, insight's status and UTXO routes answer 503: an insight outage. */
+  insightDown = false;
+  /** Insight requests left to fail before it answers again: a blip. */
+  insightBlips = 0;
   /**
    * Every token handed to Turnstile's siteverify. Recorded so a test can prove
    * that a proof-of-work capToken is never sent to Cloudflare.
@@ -229,6 +233,11 @@ export class FakeChain {
     }
 
     // --- insight reads -------------------------------------------------------
+    if ((url.includes("/insight-api/status") || url.includes("/insight-api/addr/")) &&
+        (this.insightDown || this.insightBlips > 0)) {
+      if (this.insightBlips > 0) this.insightBlips -= 1;
+      return new Response("unavailable", { status: 503 });
+    }
     if (url.includes("/insight-api/status")) {
       return this.json({ info: { blocks: this.height } });
     }

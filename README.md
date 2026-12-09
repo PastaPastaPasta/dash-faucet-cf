@@ -109,7 +109,20 @@ improves propagation. "Already in mempool" counts as success, not failure.
 Height checks and lookups get 2.5 s each. A UTXO listing gets 8 s and one retry
 on the preferred provider: its size grows with the coin count (~240 KB for the
 testnet faucet's ~870 coins), and under the shared 2.5 s budget insight's slow
-tail turned into intermittent "Chain providers unavailable" errors.
+tail turned into intermittent "Chain providers unavailable" errors. A UTXO
+source whose height check fails quickly gets a second one before it is written
+off; one that timed out does not, so a hanging insight does not double the wait.
+
+Testnet has one UTXO source, insight: DAPI keeps no address index, and its Core
+RPC sits on a dead fork. So the Treasury keeps the last UTXO set a provider
+gave, and when none can give one, status and payouts use that set for up to
+15 minutes. Only the faucet spends these coins, and its own ledger already
+masks what it spent since and adds the change it is waiting on, so an old set
+can only miss coins that arrived after it. `/api/status` then says
+`degraded: true`, `source: "cache:insight"`, how old the set is
+(`utxoAgeSeconds`), and which provider is failing (`providers`). Past 15
+minutes it answers `503` as before. `invitationDegraded` says the same for the
+invitation treasury.
 
 ### The UTXO pool
 
@@ -172,7 +185,9 @@ is below 1000 DASH, since no code can then pay that much. `uncappedDomain` and
 DASH).
 
 Returns `503` with `status: "low_balance"` when the balance is under
-`MIN_BALANCE_SATS`.
+`MIN_BALANCE_SATS`. `degraded` is `true` while every UTXO source is down and
+the balance comes from the last set one gave, `utxoAgeSeconds` old (otherwise
+`false` and `null`); see [Chain providers](#chain-providers).
 
 The reserve fields are measured, not configured. `avgDailySpendSats` is
 everything that left the faucet over the past week (payouts of every kind, plus

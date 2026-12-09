@@ -191,6 +191,65 @@ describe("ChainClient failover", () => {
     expect(snap.statuses.find((s) => s.name === "hyphen")?.height).toBe(50);
   });
 
+  it("asks a UTXO source that missed the height survey once more", async () => {
+    let insightStatus = 0;
+    mockFetch((url) => {
+      if (url.includes("h/api/v1/status")) return new Response("down", { status: 502 });
+      if (url.includes("h/api/v1/address")) throw new Error("must not be called");
+      if (url.includes("i/insight-api/status")) {
+        insightStatus += 1;
+        return insightStatus === 1 ? new Response("blip", { status: 503 }) : ok({ info: { blocks: 100 } });
+      }
+      if (url.includes("i/insight-api/addr")) return ok([]);
+      return ok({ result: 100, error: null, id: 1 });
+    });
+
+    const snap = await new ChainClient(SPECS).getUtxos(ADDR);
+    expect(snap.source).toBe("insight");
+    expect(snap.statuses.find((s) => s.name === "insight")).toMatchObject({ ok: true, height: 100 });
+    expect(insightStatus).toBe(2);
+  });
+
+  it("does not ask a UTXO source that timed out again", async () => {
+    let insightStatus = 0;
+    mockFetch((url, init) => {
+      if (url.includes("i/insight-api/status")) {
+        insightStatus += 1;
+        return new Promise<Response>((_resolve, reject) =>
+          init.signal?.addEventListener("abort", () => reject(init.signal!.reason)),
+        );
+      }
+      if (url.includes("insight-api") || url.includes("h/api")) return new Response("down", { status: 503 });
+      return ok({ result: 100, error: null, id: 1 });
+    });
+    await expect(new ChainClient(SPECS).getUtxos(ADDR)).rejects.toBeInstanceOf(AllProvidersFailedError);
+    expect(insightStatus).toBe(1);
+  }, 10_000);
+
+  it("names a source whose UTXO listing failed after its height answered", async () => {
+    mockFetch((url) => {
+      if (url.includes("h/api/v1/status")) return new Response("down", { status: 502 });
+      if (url.includes("i/insight-api/status")) return ok({ info: { blocks: 100 } });
+      if (url.includes("i/insight-api/addr")) return new Response("down", { status: 503 });
+      return ok({ result: 100, error: null, id: 1 });
+    });
+    const err = (await new ChainClient(SPECS).getUtxos(ADDR).catch((e: unknown) => e)) as AllProvidersFailedError;
+    expect(err).toBeInstanceOf(AllProvidersFailedError);
+    expect(err.statuses?.find((s) => s.name === "insight")).toMatchObject({ ok: false, height: 100 });
+    expect(err.statuses?.find((s) => s.name === "insight")?.error).toMatch(/^UTXO listing: /);
+    expect(err.tipHeight).toBe(100);
+  });
+
+  it("carries the provider statuses on a failure", async () => {
+    mockFetch((url) => {
+      if (url.includes("insight-api") || url.includes("h/api")) return new Response("down", { status: 503 });
+      return ok({ result: 100, error: null, id: 1 });
+    });
+    const err = await new ChainClient(SPECS).getUtxos(ADDR).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(AllProvidersFailedError);
+    expect((err as AllProvidersFailedError).statuses?.find((s) => s.name === "insight")).toMatchObject({ ok: false });
+  });
+
   it("throws when no provider answers at all", async () => {
     mockFetch(() => new Response("down", { status: 502 }));
     await expect(new ChainClient(SPECS).getUtxos(ADDR)).rejects.toBeInstanceOf(

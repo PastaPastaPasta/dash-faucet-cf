@@ -1,7 +1,8 @@
+import DashTx from "dashtx";
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
-import { FakeChain } from "./fakechain";
-import { RECIPIENT } from "../fixtures";
+import { FakeChain, parseTx } from "./fakechain";
+import { FAUCET_SCRIPT_TESTNET, RECIPIENT } from "../fixtures";
 
 const chain = new FakeChain();
 
@@ -31,7 +32,133 @@ beforeEach(() => {
   chain.broadcastAttempts.length = 0;
   chain.txLookups.length = 0;
   chain.txLookupDown = false;
+  chain.insightDown = false;
+  chain.insightBlips = 0;
   chain.install();
+});
+
+describe("an insight outage", () => {
+  it("survives one dropped status request with a second height probe", async () => {
+    const t = treasury();
+    chain.insightBlips = 1;
+    const snap = await t.snapshot();
+    expect(snap.source).toBe("insight");
+    expect(snap.utxosCachedAt).toBeNull();
+    expect((await t.payout(recipient(30))).ok).toBe(true);
+  });
+
+  it("keeps status and payouts on the last UTXO set, and says so", async () => {
+    const t = treasury();
+    const before = await t.snapshot();
+    expect(before.utxosCachedAt).toBeNull();
+
+    chain.insightDown = true;
+    const during = await t.snapshot();
+    expect(during.source).toBe("cache:insight");
+    expect(during.utxosCachedAt).not.toBeNull();
+    expect(during.balanceSats).toBe(before.balanceSats);
+    expect(during.providers.find((p) => p.name === "insight")).toMatchObject({ ok: false });
+
+    const paid = await t.payout(recipient(31));
+    expect(paid.ok).toBe(true);
+    // The coin it spent stays spent: the old set is never trusted over our ledger.
+    const after = await t.snapshot();
+    expect(after.balanceSats).toBeLessThan(before.balanceSats - PAYOUT);
+    expect(after.source).toBe("cache:insight");
+
+    chain.insightDown = false;
+    expect((await t.snapshot()).source).toBe("insight");
+  });
+
+  it("spends different coins on consecutive payouts from the same old set", async () => {
+    const t = treasury();
+    await t.snapshot();
+    chain.insightDown = true;
+    const one = await t.payout(recipient(33));
+    const two = await t.payout(recipient(34));
+    if (!one.ok || !two.ok) throw new Error("both payouts should succeed");
+    const inputsOf = async (txid: string) => {
+      for (const attempt of chain.broadcastAttempts) {
+        if ((await DashTx.getId(attempt.hex)) === txid) {
+          return parseTx(attempt.hex).inputs.map((input) => `${input.txid}:${input.vout}`);
+        }
+      }
+      throw new Error(`no broadcast for ${txid}`);
+    };
+    const first = await inputsOf(one.txid);
+    const second = await inputsOf(two.txid);
+    expect(first.length).toBeGreaterThan(0);
+    expect(second.filter((input) => first.includes(input))).toEqual([]);
+  });
+
+  it("keeps the ledger an older cached set needs when the cache cannot be updated", async () => {
+    const t = treasury();
+    await t.snapshot();
+    const paid = await t.payout(recipient(35));
+    if (!paid.ok) throw new Error("payout should succeed");
+    await chain.confirm(chain.lastBroadcast, FAUCET_SCRIPT_TESTNET);
+    const change = chain.coins.reduce((acc, c) => acc + c.satoshis, 0);
+    expect(change).toBeGreaterThan(0);
+
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full BEFORE UPDATE ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_insert BEFORE INSERT ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_delete BEFORE DELETE ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+    });
+    // Live, but the cache still holds the set from before the payout.
+    expect((await t.snapshot()).balanceSats).toBe(change);
+
+    chain.insightDown = true;
+    const during = await t.snapshot();
+    expect(during.source).toBe("cache:insight");
+    // The spent coin stays masked and the change is still counted.
+    expect(during.balanceSats).toBe(change);
+  });
+
+  it("drops the old set when it cannot be replaced, and reconciles as usual", async () => {
+    const t = treasury();
+    await t.snapshot();
+    expect((await t.payout(recipient(36))).ok).toBe(true);
+    await chain.confirm(chain.lastBroadcast, FAUCET_SCRIPT_TESTNET);
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_insert BEFORE INSERT ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+    });
+    await t.snapshot();
+    await runInDurableObject(t, async (instance, state) => {
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM utxo_cache`).one().n).toBe(0);
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM pending`).one().n).toBe(0);
+      chain.insightDown = true;
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
+  });
+
+  it("still fails with no set from the last 15 minutes", async () => {
+    const fresh = treasury();
+    chain.insightDown = true;
+    await runInDurableObject(fresh, async (instance) => {
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
+    expect(await fresh.payout(recipient(32))).toMatchObject({ ok: false, code: "chain_unavailable" });
+
+    chain.insightDown = false;
+    const t = treasury();
+    await t.snapshot();
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(`UPDATE utxo_cache SET fetched_at = ?`, Date.now() - 16 * 60_000);
+    });
+    chain.insightDown = true;
+    await runInDurableObject(t, async (instance) => {
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
+  });
 });
 
 describe("payout", () => {

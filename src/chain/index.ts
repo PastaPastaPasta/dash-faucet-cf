@@ -51,6 +51,10 @@ export interface UtxoSnapshot {
   /** Best height seen across all providers. */
   tipHeight: number;
   statuses: ProviderStatus[];
+  /** Set when no provider answered and this is the last good set, fetched then. */
+  cachedAt?: number;
+  /** With `cachedAt`: the best tip the failed survey could still vouch for. */
+  liveTipHeight?: number | null;
 }
 
 export interface BroadcastResult {
@@ -67,6 +71,10 @@ export class AllProvidersFailedError extends Error {
   constructor(
     readonly operation: string,
     readonly errors: string[],
+    /** The providers as surveyed, when the failure came after a survey. */
+    readonly statuses?: ProviderStatus[],
+    /** The vetted tip of that survey, when one was found. */
+    readonly tipHeight?: number | null,
   ) {
     super(`all providers failed for ${operation}: ${errors.join(" | ")}`);
     this.name = "AllProvidersFailedError";
@@ -190,14 +198,17 @@ export class ChainClient {
     return candidates.length > 0 ? Math.max(...candidates) : null;
   }
 
-  private async heights(providers: ChainProvider[]): Promise<ProviderStatus[]> {
+  /** `timedOut`, when given, collects the providers whose probe hit its deadline. */
+  private async heights(providers: ChainProvider[], timedOut?: Set<ChainProvider>): Promise<ProviderStatus[]> {
     return Promise.all(
       providers.map(async (p): Promise<ProviderStatus> => {
+        const signal = this.signal();
         try {
-          const height = await p.getHeight(this.signal());
+          const height = await p.getHeight(signal);
           return { name: p.name, ok: true, height, error: null };
         } catch (err) {
           this.bench(p);
+          if (signal.aborted) timedOut?.add(p);
           return { name: p.name, ok: false, height: null, error: describeError(err) };
         }
       }),
@@ -209,14 +220,16 @@ export class ChainClient {
    * no DAPI source among them answered. Never throws. `providers` is
    * index-aligned with `statuses`.
    */
-  private async surveyWith(): Promise<{ providers: ChainProvider[]; statuses: ProviderStatus[] }> {
+  private async surveyWith(
+    timedOut?: Set<ChainProvider>,
+  ): Promise<{ providers: ChainProvider[]; statuses: ProviderStatus[] }> {
     const providers = await this.active();
-    const statuses = await this.heights(providers);
+    const statuses = await this.heights(providers, timedOut);
     const dapiAnswered = providers.some((p, i) => ChainClient.isDapi(p) && statuses[i].ok);
     if (dapiAnswered || this.fallback.length === 0) return { providers, statuses };
     return {
       providers: [...providers, ...this.fallback],
-      statuses: [...statuses, ...(await this.heights(this.fallback))],
+      statuses: [...statuses, ...(await this.heights(this.fallback, timedOut))],
     };
   }
 
@@ -231,17 +244,33 @@ export class ChainClient {
    * stops us from spending coins that another provider already knows are gone.
    */
   async getUtxos(address: string): Promise<UtxoSnapshot> {
-    const { providers, statuses } = await this.surveyWith();
+    const timedOut = new Set<ChainProvider>();
+    const { providers, statuses } = await this.surveyWith(timedOut);
+    // A UTXO source that failed the survey quickly gets one more height probe:
+    // it is usually the only one, and one dropped request should not take it
+    // out. One that timed out does not, for the same reason as below.
+    await Promise.all(
+      providers.map(async (provider, i) => {
+        if (!provider.canReadUtxos || statuses[i].ok || timedOut.has(provider)) return;
+        try {
+          const height = await provider.getHeight(this.signal());
+          statuses[i] = { name: provider.name, ok: true, height, error: null };
+        } catch (err) {
+          statuses[i] = { ...statuses[i], error: describeError(err) };
+        }
+      }),
+    );
     const tipHeight = this.tipHeight(providers, statuses);
     if (tipHeight === null) {
       throw new AllProvidersFailedError(
         "getHeight",
         statuses.map((s) => s.error ?? "unknown"),
+        statuses,
       );
     }
 
     const errors: string[] = [];
-    const eligible: ChainProvider[] = [];
+    const eligible: number[] = [];
     // statuses is index-aligned with providers. Matching by name instead would
     // collapse two providers of the same kind.
     for (const [i, provider] of providers.entries()) {
@@ -256,20 +285,23 @@ export class ChainClient {
         errors.push(`${provider.name}: ${lag} blocks behind tip`);
         continue;
       }
-      eligible.push(provider);
+      eligible.push(i);
     }
 
     // A quick failure (a 5xx blip) earns that provider one more try, once,
     // which matters most where it is the only UTXO source. A timeout does not:
     // asking again would only double the wait while the Treasury is held.
     let retried = false;
+    const listingFailures = new Map<number, string>();
     for (let i = 0; i < eligible.length; i++) {
+      const provider = providers[eligible[i]];
       const signal = this.signal(UTXO_TIMEOUT_MS);
       try {
-        const utxos = await eligible[i].getUtxos(address, signal);
-        return { utxos, source: eligible[i].name, tipHeight, statuses };
+        const utxos = await provider.getUtxos(address, signal);
+        return { utxos, source: provider.name, tipHeight, statuses };
       } catch (err) {
         errors.push(describeError(err));
+        listingFailures.set(eligible[i], describeError(err));
         // Ask the signal, not the error: a deadline that fires mid-body can
         // surface under a different error name than one that fires in fetch.
         if (!retried && !signal.aborted) {
@@ -279,7 +311,13 @@ export class ChainClient {
       }
     }
 
-    throw new AllProvidersFailedError("getUtxos", errors);
+    // A source that answered the height check but not the listing is still the
+    // one failing, and status should say so.
+    const reported = statuses.map((status, i) => {
+      const failure = listingFailures.get(i);
+      return failure === undefined ? status : { ...status, ok: false, error: `UTXO listing: ${failure}` };
+    });
+    throw new AllProvidersFailedError("getUtxos", errors, reported, tipHeight);
   }
 
   /**
