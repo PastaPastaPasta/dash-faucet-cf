@@ -1,3 +1,4 @@
+import DashTx from "dashtx";
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeChain, parseTx } from "./fakechain";
@@ -73,12 +74,19 @@ describe("an insight outage", () => {
     const t = treasury();
     await t.snapshot();
     chain.insightDown = true;
-    expect((await t.payout(recipient(33))).ok).toBe(true);
-    expect((await t.payout(recipient(34))).ok).toBe(true);
-    const [first, second] = chain.broadcastAttempts
-      .map((a) => a.hex)
-      .filter((hex, i, all) => all.indexOf(hex) === i)
-      .map((hex) => parseTx(hex).inputs.map((input) => `${input.txid}:${input.vout}`));
+    const one = await t.payout(recipient(33));
+    const two = await t.payout(recipient(34));
+    if (!one.ok || !two.ok) throw new Error("both payouts should succeed");
+    const inputsOf = async (txid: string) => {
+      for (const attempt of chain.broadcastAttempts) {
+        if ((await DashTx.getId(attempt.hex)) === txid) {
+          return parseTx(attempt.hex).inputs.map((input) => `${input.txid}:${input.vout}`);
+        }
+      }
+      throw new Error(`no broadcast for ${txid}`);
+    };
+    const first = await inputsOf(one.txid);
+    const second = await inputsOf(two.txid);
     expect(first.length).toBeGreaterThan(0);
     expect(second.filter((input) => first.includes(input))).toEqual([]);
   });

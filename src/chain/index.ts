@@ -53,6 +53,8 @@ export interface UtxoSnapshot {
   statuses: ProviderStatus[];
   /** Set when no provider answered and this is the last good set, fetched then. */
   cachedAt?: number;
+  /** With `cachedAt`: the best tip the failed survey could still vouch for. */
+  liveTipHeight?: number | null;
 }
 
 export interface BroadcastResult {
@@ -71,6 +73,8 @@ export class AllProvidersFailedError extends Error {
     readonly errors: string[],
     /** The providers as surveyed, when the failure came after a survey. */
     readonly statuses?: ProviderStatus[],
+    /** The vetted tip of that survey, when one was found. */
+    readonly tipHeight?: number | null,
   ) {
     super(`all providers failed for ${operation}: ${errors.join(" | ")}`);
     this.name = "AllProvidersFailedError";
@@ -304,7 +308,7 @@ export class ChainClient {
       }
     }
 
-    throw new AllProvidersFailedError("getUtxos", errors, statuses);
+    throw new AllProvidersFailedError("getUtxos", errors, statuses, tipHeight);
   }
 
   /**

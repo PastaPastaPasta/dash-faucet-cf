@@ -831,6 +831,7 @@ export class Treasury extends DurableObject<Env> {
         tipHeight: row.tip_height,
         statuses: err.statuses ?? [],
         cachedAt: row.fetched_at,
+        liveTipHeight: err.tipHeight ?? null,
       };
     }
     // Caching is best effort: it must never fail a read that succeeded.
@@ -1970,8 +1971,8 @@ export class Treasury extends DurableObject<Env> {
             (this.config.collateralCoins === 0 || u.satoshis < COLLATERAL_COIN_SATS),
         ).length,
         collateralUtxos: view.utxos.filter((u) => u.satoshis >= COLLATERAL_COIN_SATS).length,
-        // A cached set carries its old tip; the live survey may know better.
-        blockHeight: Math.max(view.tipHeight, ...view.statuses.map((s) => s.height ?? 0)),
+        // A cached set carries its old tip; the failed survey may know better.
+        blockHeight: Math.max(view.tipHeight, view.liveTipHeight ?? 0),
         source: view.source,
         providers: view.statuses,
         utxosCachedAt: view.cachedAt ?? null,
