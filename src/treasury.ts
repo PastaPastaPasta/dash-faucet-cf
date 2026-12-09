@@ -761,15 +761,17 @@ export class Treasury extends DurableObject<Env> {
    * it knows about transactions they have not indexed yet.
    */
   private async spendableUtxos(key: FaucetKey, now: number): Promise<UtxoSnapshot> {
-    const snapshot = await this.chainUtxos(key.address, now);
+    const { snapshot, cached } = await this.chainUtxos(key.address, now);
     const sql = this.ctx.storage.sql;
     const immature = await this.immatureTxids(snapshot, now);
 
     const confirmed = new Set(
       snapshot.utxos.map((u) => outpointKey(u.txid, u.outputIndex)),
     );
-    // An old set cannot say which of our spends have landed since.
-    if (snapshot.cachedAt === undefined) this.reconcile(confirmed, now);
+    // An old set cannot say which of our spends have landed since. Nor may a
+    // live set prune the ledger when it could not replace the cached one: the
+    // rows it would drop are what keeps that older set safe to fall back on.
+    if (snapshot.cachedAt === undefined && cached) this.reconcile(confirmed, now);
 
     const spent = new Set<string>();
     for (const row of sql.exec<{ txid: string; vout: number }>(
@@ -809,7 +811,10 @@ export class Treasury extends DurableObject<Env> {
    * coins, and the `spent` and `pending` ledgers already cover what it did
    * since, so an old set can only miss coins that arrived after it.
    */
-  private async chainUtxos(address: string, now: number): Promise<UtxoSnapshot> {
+  private async chainUtxos(
+    address: string,
+    now: number,
+  ): Promise<{ snapshot: UtxoSnapshot; cached: boolean }> {
     const sql = this.ctx.storage.sql;
     let snapshot: UtxoSnapshot;
     try {
@@ -826,12 +831,15 @@ export class Treasury extends DurableObject<Env> {
       if (!row) throw err;
       console.warn(`treasury: UTXO sources down, using the set from ${row.source} at ${new Date(row.fetched_at).toISOString()}: ${err.message}`);
       return {
-        utxos: JSON.parse(row.utxos) as Utxo[],
-        source: `cache:${row.source}`,
-        tipHeight: row.tip_height,
-        statuses: err.statuses ?? [],
-        cachedAt: row.fetched_at,
-        liveTipHeight: err.tipHeight ?? null,
+        snapshot: {
+          utxos: JSON.parse(row.utxos) as Utxo[],
+          source: `cache:${row.source}`,
+          tipHeight: row.tip_height,
+          statuses: err.statuses ?? [],
+          cachedAt: row.fetched_at,
+          liveTipHeight: err.tipHeight ?? null,
+        },
+        cached: false,
       };
     }
     // Caching is best effort: it must never fail a read that succeeded.
@@ -859,8 +867,9 @@ export class Treasury extends DurableObject<Env> {
     } catch (err) {
       this.cachedUtxos.delete(address);
       console.warn(`treasury: cannot cache the UTXO set: ${describeError(err)}`);
+      return { snapshot, cached: false };
     }
-    return snapshot;
+    return { snapshot, cached: true };
   }
 
   /**

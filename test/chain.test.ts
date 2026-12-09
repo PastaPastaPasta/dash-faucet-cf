@@ -226,6 +226,20 @@ describe("ChainClient failover", () => {
     expect(insightStatus).toBe(1);
   }, 10_000);
 
+  it("names a source whose UTXO listing failed after its height answered", async () => {
+    mockFetch((url) => {
+      if (url.includes("h/api/v1/status")) return new Response("down", { status: 502 });
+      if (url.includes("i/insight-api/status")) return ok({ info: { blocks: 100 } });
+      if (url.includes("i/insight-api/addr")) return new Response("down", { status: 503 });
+      return ok({ result: 100, error: null, id: 1 });
+    });
+    const err = (await new ChainClient(SPECS).getUtxos(ADDR).catch((e: unknown) => e)) as AllProvidersFailedError;
+    expect(err).toBeInstanceOf(AllProvidersFailedError);
+    expect(err.statuses?.find((s) => s.name === "insight")).toMatchObject({ ok: false, height: 100 });
+    expect(err.statuses?.find((s) => s.name === "insight")?.error).toMatch(/^UTXO listing: /);
+    expect(err.tipHeight).toBe(100);
+  });
+
   it("carries the provider statuses on a failure", async () => {
     mockFetch((url) => {
       if (url.includes("insight-api") || url.includes("h/api")) return new Response("down", { status: 503 });

@@ -270,7 +270,7 @@ export class ChainClient {
     }
 
     const errors: string[] = [];
-    const eligible: ChainProvider[] = [];
+    const eligible: number[] = [];
     // statuses is index-aligned with providers. Matching by name instead would
     // collapse two providers of the same kind.
     for (const [i, provider] of providers.entries()) {
@@ -285,20 +285,23 @@ export class ChainClient {
         errors.push(`${provider.name}: ${lag} blocks behind tip`);
         continue;
       }
-      eligible.push(provider);
+      eligible.push(i);
     }
 
     // A quick failure (a 5xx blip) earns that provider one more try, once,
     // which matters most where it is the only UTXO source. A timeout does not:
     // asking again would only double the wait while the Treasury is held.
     let retried = false;
+    const listingFailures = new Map<number, string>();
     for (let i = 0; i < eligible.length; i++) {
+      const provider = providers[eligible[i]];
       const signal = this.signal(UTXO_TIMEOUT_MS);
       try {
-        const utxos = await eligible[i].getUtxos(address, signal);
-        return { utxos, source: eligible[i].name, tipHeight, statuses };
+        const utxos = await provider.getUtxos(address, signal);
+        return { utxos, source: provider.name, tipHeight, statuses };
       } catch (err) {
         errors.push(describeError(err));
+        listingFailures.set(eligible[i], describeError(err));
         // Ask the signal, not the error: a deadline that fires mid-body can
         // surface under a different error name than one that fires in fetch.
         if (!retried && !signal.aborted) {
@@ -308,7 +311,13 @@ export class ChainClient {
       }
     }
 
-    throw new AllProvidersFailedError("getUtxos", errors, statuses, tipHeight);
+    // A source that answered the height check but not the listing is still the
+    // one failing, and status should say so.
+    const reported = statuses.map((status, i) => {
+      const failure = listingFailures.get(i);
+      return failure === undefined ? status : { ...status, ok: false, error: `UTXO listing: ${failure}` };
+    });
+    throw new AllProvidersFailedError("getUtxos", errors, reported, tipHeight);
   }
 
   /**

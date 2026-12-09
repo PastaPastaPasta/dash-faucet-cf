@@ -2,7 +2,7 @@ import DashTx from "dashtx";
 import { env, runInDurableObject } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { FakeChain, parseTx } from "./fakechain";
-import { RECIPIENT } from "../fixtures";
+import { FAUCET_SCRIPT_TESTNET, RECIPIENT } from "../fixtures";
 
 const chain = new FakeChain();
 
@@ -89,6 +89,33 @@ describe("an insight outage", () => {
     const second = await inputsOf(two.txid);
     expect(first.length).toBeGreaterThan(0);
     expect(second.filter((input) => first.includes(input))).toEqual([]);
+  });
+
+  it("keeps the ledger an older cached set needs when the cache cannot be updated", async () => {
+    const t = treasury();
+    await t.snapshot();
+    const paid = await t.payout(recipient(35));
+    if (!paid.ok) throw new Error("payout should succeed");
+    await chain.confirm(chain.lastBroadcast, FAUCET_SCRIPT_TESTNET);
+    const change = chain.coins.reduce((acc, c) => acc + c.satoshis, 0);
+    expect(change).toBeGreaterThan(0);
+
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full BEFORE UPDATE ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_insert BEFORE INSERT ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+    });
+    // Live, but the cache still holds the set from before the payout.
+    expect((await t.snapshot()).balanceSats).toBe(change);
+
+    chain.insightDown = true;
+    const during = await t.snapshot();
+    expect(during.source).toBe("cache:insight");
+    // The spent coin stays masked and the change is still counted.
+    expect(during.balanceSats).toBe(change);
   });
 
   it("still fails with no set from the last 15 minutes", async () => {
