@@ -107,6 +107,9 @@ describe("an insight outage", () => {
       state.storage.sql.exec(
         `CREATE TRIGGER utxo_cache_full_insert BEFORE INSERT ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
       );
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_delete BEFORE DELETE ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
     });
     // Live, but the cache still holds the set from before the payout.
     expect((await t.snapshot()).balanceSats).toBe(change);
@@ -116,6 +119,25 @@ describe("an insight outage", () => {
     expect(during.source).toBe("cache:insight");
     // The spent coin stays masked and the change is still counted.
     expect(during.balanceSats).toBe(change);
+  });
+
+  it("drops the old set when it cannot be replaced, and reconciles as usual", async () => {
+    const t = treasury();
+    await t.snapshot();
+    expect((await t.payout(recipient(36))).ok).toBe(true);
+    await chain.confirm(chain.lastBroadcast, FAUCET_SCRIPT_TESTNET);
+    await runInDurableObject(t, (_i, state) => {
+      state.storage.sql.exec(
+        `CREATE TRIGGER utxo_cache_full_insert BEFORE INSERT ON utxo_cache BEGIN SELECT RAISE(ABORT, 'full'); END`,
+      );
+    });
+    await t.snapshot();
+    await runInDurableObject(t, async (instance, state) => {
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM utxo_cache`).one().n).toBe(0);
+      expect(state.storage.sql.exec(`SELECT COUNT(*) AS n FROM pending`).one().n).toBe(0);
+      chain.insightDown = true;
+      await expect(instance.snapshot()).rejects.toThrow(/insight/);
+    });
   });
 
   it("still fails with no set from the last 15 minutes", async () => {

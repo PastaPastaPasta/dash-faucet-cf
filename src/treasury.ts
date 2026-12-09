@@ -769,8 +769,8 @@ export class Treasury extends DurableObject<Env> {
       snapshot.utxos.map((u) => outpointKey(u.txid, u.outputIndex)),
     );
     // An old set cannot say which of our spends have landed since. Nor may a
-    // live set prune the ledger when it could not replace the cached one: the
-    // rows it would drop are what keeps that older set safe to fall back on.
+    // live set prune the ledger while an older cached set it could not replace
+    // or drop remains: the rows it would drop keep that set safe to fall back on.
     if (snapshot.cachedAt === undefined && cached) this.reconcile(confirmed, now);
 
     const spent = new Set<string>();
@@ -867,7 +867,13 @@ export class Treasury extends DurableObject<Env> {
     } catch (err) {
       this.cachedUtxos.delete(address);
       console.warn(`treasury: cannot cache the UTXO set: ${describeError(err)}`);
-      return { snapshot, cached: false };
+      // With no older set to fall back on, the ledger can be reconciled as usual.
+      try {
+        sql.exec(`DELETE FROM utxo_cache WHERE address = ?`, address);
+      } catch (deleteErr) {
+        console.warn(`treasury: cannot drop the old UTXO set: ${describeError(deleteErr)}`);
+        return { snapshot, cached: false };
+      }
     }
     return { snapshot, cached: true };
   }
