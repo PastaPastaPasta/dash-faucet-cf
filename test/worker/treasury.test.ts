@@ -61,6 +61,10 @@ describe("evonodes across a cold start", () => {
     await vi.waitFor(async () => expect(await stored(t)).toEqual([{ source: "quorums" }]));
 
     chain.evonodes = null;
+    // Due for a refresh, so the cold start asks the sources and finds them down.
+    await runInDurableObject(t, (_i, state) =>
+      void state.storage.sql.exec(`UPDATE evonode_list SET fetched_at = fetched_at - 7200000`),
+    );
     await coldStart(t, async (fresh) => {
       const names = asked(await fresh.snapshot());
       expect(names).toHaveLength(3);

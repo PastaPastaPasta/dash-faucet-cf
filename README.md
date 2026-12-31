@@ -75,12 +75,12 @@ one found is kept in the Durable Object's SQLite (`evonode_list`), so a cold
 start uses it even with both sources down. The snapshot compiled into the Worker
 serves only a faucet that has not found a list in the last 30 days. Each
 operation asks 3 evonodes drawn at random, and one that fails is benched for 10
-minutes. When none of the 3 answers a height check, 2 others are asked along
-with the DCG `seed-N` gateways (which only testnet has); it is 2 so that hanging
-connects cannot use up the Worker's six connection slots. Other lookups, and a
-broadcast no configured relay accepted, go straight to the gateways. Discovery
-never blocks a request: it runs in the background, and a source listing fewer
-than 10 usable nodes is ignored.
+minutes. When none of the 3 answers a height check, another is asked along with
+the DCG `seed-N` gateways (which only testnet has). It is only 1 so that, if the
+connects hang, one of the Worker's six connection slots stays free for the UTXO
+read. Other lookups, and a broadcast no configured relay accepted, go straight
+to the gateways. Discovery never blocks a request: it runs in the background,
+and a source listing fewer than 10 usable nodes is ignored.
 
 Evonodes are arbitrary third parties, so none of them is ever the authority for
 a decision about money:

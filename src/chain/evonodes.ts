@@ -192,19 +192,21 @@ export class EvonodeDirectory {
   }
 
   /**
-   * Up to `n` distinct evonode origins, at random, skipping benched ones.
+   * Up to `n` distinct evonode origins, at random, skipping benched ones and
+   * never returning one in `exclude`.
    *
    * Never waits for discovery: callers hold the Treasury lock, and an idle
    * Durable Object is evicted often enough that waiting would put a discovery
    * round on most payouts. The current list (the stored one, on a cold isolate)
    * is served while a refresh runs in the background.
    */
-  sample(n: number): string[] {
+  sample(n: number, exclude: string[] = []): string[] {
     void this.refresh();
     const now = this.now();
-    const live = this.nodes.filter((o) => (this.benched.get(o) ?? 0) <= now);
+    const nodes = this.nodes.filter((o) => !exclude.includes(o));
+    const live = nodes.filter((o) => (this.benched.get(o) ?? 0) <= now);
     // With everything benched, try anyway rather than report no DAPI at all.
-    const pool = live.length > 0 ? live : [...this.nodes];
+    const pool = live.length > 0 ? live : nodes;
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];

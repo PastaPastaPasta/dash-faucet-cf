@@ -135,6 +135,15 @@ describe("EvonodeDirectory", () => {
     expect(dir.sample(12)).toContain(first);
   });
 
+  it("draws only nodes not asked yet, even with every node benched", async () => {
+    stubFetch(() => Response.json(quorumList(listed)));
+    const dir = new EvonodeDirectory("testnet");
+    await dir.refresh();
+    for (const origin of origins) dir.bench(origin);
+    expect(dir.sample(1, origins.slice(1))).toEqual([origins[0]]);
+    expect(dir.sample(1, origins)).toEqual([]);
+  });
+
   describe("with a store", () => {
     const HOUR = 60 * 60_000;
     const saved = (fetchedAt: number, count = 12): StoredEvonodes => ({
@@ -254,7 +263,7 @@ describe("ChainClient with evonodes", () => {
     expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(true);
   });
 
-  it("asks the seeds, then two other evonodes, when the first sample is dead", async () => {
+  it("asks the seeds, then another evonode, when the first sample is dead", async () => {
     const asked: string[] = [];
     const calls = network({
       evonode: (_method, url) => {
@@ -263,11 +272,11 @@ describe("ChainClient with evonodes", () => {
       },
     });
     const statuses = await new ChainClient(specs).survey();
-    expect(new Set(asked).size).toBe(5);
+    expect(new Set(asked).size).toBe(4);
     const dapiCalls = calls.filter((u) => u.includes(":1443"));
     expect(dapiCalls.findIndex((u) => u.includes("seed-1"))).toBe(3);
     const evonodes = statuses.filter((s) => /^dapi:\d/.test(s.name));
-    expect(evonodes.map((s) => s.ok)).toEqual([false, false, false, true, true]);
+    expect(evonodes.map((s) => s.ok)).toEqual([false, false, false, true]);
     expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(false);
   });
 
