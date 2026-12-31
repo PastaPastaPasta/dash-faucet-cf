@@ -1,7 +1,7 @@
 import { ProviderSpec } from "../config";
 import { describeError } from "../errors";
 import { DapiProvider } from "./dapi";
-import { EvonodeDirectory } from "./evonodes";
+import { EvonodeDirectory, EvonodeStore } from "./evonodes";
 import { socketFetch } from "./socket";
 import { DashRpcProvider } from "./dashrpc";
 import { HyphenProvider } from "./hyphen";
@@ -110,11 +110,11 @@ export class ChainClient {
     providers: Map<string, DapiProvider>;
   };
 
-  constructor(specs: ProviderSpec[]) {
+  constructor(specs: ProviderSpec[], evonodeStore?: EvonodeStore) {
     for (const spec of specs) {
       if (spec.kind === "evonodes") {
         this.evonodes = {
-          directory: new EvonodeDirectory(spec.network),
+          directory: new EvonodeDirectory(spec.network, Date.now, evonodeStore),
           transport: spec.transport === "fetch" ? (url, init) => fetch(url, init) : socketFetch,
           providers: new Map(),
         };
@@ -130,9 +130,13 @@ export class ChainClient {
 
   /** The fixed primaries plus a fresh random sample of evonodes. */
   private async active(): Promise<ChainProvider[]> {
-    if (!this.evonodes) return this.primary;
+    return [...this.primary, ...this.sampleEvonodes()];
+  }
+
+  private sampleEvonodes(): ChainProvider[] {
+    if (!this.evonodes) return [];
     const { directory, transport, providers } = this.evonodes;
-    const sampled = directory.sample(EVONODE_SAMPLE).map((origin) => {
+    return directory.sample(EVONODE_SAMPLE).map((origin) => {
       let provider = providers.get(origin);
       if (!provider) {
         provider = new DapiProvider(origin, transport);
@@ -140,7 +144,6 @@ export class ChainClient {
       }
       return provider;
     });
-    return [...this.primary, ...sampled];
   }
 
   /** Bench an evonode that failed, so the next sample skips it for a while. */
@@ -216,9 +219,10 @@ export class ChainClient {
   }
 
   /**
-   * Heights from the active providers, in parallel, plus the fallbacks when
-   * no DAPI source among them answered. Never throws. `providers` is
-   * index-aligned with `statuses`.
+   * Heights from the active providers, in parallel. When no DAPI source among
+   * them answered, a second sample of evonodes is asked, and the fallbacks
+   * alongside it so that a dead one adds no further wait. Never throws.
+   * `providers` is index-aligned with `statuses`.
    */
   private async surveyWith(
     timedOut?: Set<ChainProvider>,
@@ -226,10 +230,14 @@ export class ChainClient {
     const providers = await this.active();
     const statuses = await this.heights(providers, timedOut);
     const dapiAnswered = providers.some((p, i) => ChainClient.isDapi(p) && statuses[i].ok);
-    if (dapiAnswered || this.fallback.length === 0) return { providers, statuses };
+    if (dapiAnswered) return { providers, statuses };
+    const second = [
+      ...this.sampleEvonodes().filter((p) => !providers.includes(p)),
+      ...this.fallback,
+    ];
     return {
-      providers: [...providers, ...this.fallback],
-      statuses: [...statuses, ...(await this.heights(this.fallback, timedOut))],
+      providers: [...providers, ...second],
+      statuses: [...statuses, ...(await this.heights(second, timedOut))],
     };
   }
 

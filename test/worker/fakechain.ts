@@ -98,6 +98,8 @@ export class FakeChain {
   siteverifyHostname = "faucet.test";
   siteverifyAction = "invitation_faucet";
   readonly platformIdentities = new Set<string>();
+  /** `ip:port` of the evonodes the quorum service lists; null while both list sources are down. */
+  evonodes: string[] | null = null;
   /** When true, Platform Explorer answers every identity lookup with a 503. */
   platformDown = false;
 
@@ -157,6 +159,21 @@ export class FakeChain {
   }
 
   private async route(url: string, init: RequestInit): Promise<Response> {
+    // --- evonode lists -------------------------------------------------------
+    if (url.includes("//quorums.") && this.evonodes) {
+      return this.json({
+        success: true,
+        data: this.evonodes.map((address) => ({
+          status: "ENABLED",
+          versionCheck: "success",
+          addresses: { platform_https: [address] },
+        })),
+      });
+    }
+    if (url.includes("//quorums.") || url.includes("/validators?")) {
+      return new Response("down", { status: 503 });
+    }
+
     // --- captcha -------------------------------------------------------------
     if (url.includes("challenges.cloudflare.com/turnstile")) {
       const form = init.body as FormData;

@@ -3,6 +3,7 @@ import { ChainClient } from "../src/chain";
 import {
   BOOTSTRAP,
   EvonodeDirectory,
+  type StoredEvonodes,
   evonodeOrigin,
   parseExplorer,
   parseQuorumService,
@@ -133,6 +134,75 @@ describe("EvonodeDirectory", () => {
     now += 11 * 60_000;
     expect(dir.sample(12)).toContain(first);
   });
+
+  describe("with a store", () => {
+    const HOUR = 60 * 60_000;
+    const saved = (fetchedAt: number, count = 12): StoredEvonodes => ({
+      origins: origins.slice(0, count),
+      source: "quorums",
+      fetchedAt,
+    });
+    const memory = (initial: StoredEvonodes | null = null) => {
+      const store = {
+        list: initial,
+        load: () => store.list,
+        save: (list: StoredEvonodes) => void (store.list = list),
+      };
+      return store;
+    };
+
+    it("hands the discovered list to the next isolate, which does not fetch it again", async () => {
+      const calls = stubFetch(() => Response.json(quorumList(listed)));
+      const store = memory();
+      await new EvonodeDirectory("testnet", () => HOUR, store).refresh();
+      expect(store.list).toEqual(saved(HOUR));
+
+      const next = new EvonodeDirectory("testnet", () => 2 * HOUR - 1, store);
+      expect(next.listSource).toBe("quorums");
+      for (const origin of next.sample(12)) expect(origins).toContain(origin);
+      await next.refresh();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("serves an old list while refreshing it, and keeps it when every source is down", async () => {
+      const calls = stubFetch(() => new Response("down", { status: 503 }));
+      const store = memory(saved(0));
+      const dir = new EvonodeDirectory("testnet", () => 48 * HOUR, store);
+      expect(origins).toContain(dir.sample(1)[0]);
+      await dir.refresh();
+      expect(calls).toHaveLength(2);
+      expect(origins).toContain(dir.sample(1)[0]);
+      expect(store.list).toEqual(saved(0));
+    });
+
+    it("refreshes a list stored under a clock ahead of ours within the hour", async () => {
+      const calls = stubFetch(() => Response.json(quorumList(listed)));
+      let now = HOUR;
+      const dir = new EvonodeDirectory("testnet", () => now, memory(saved(100 * HOUR)));
+      now += HOUR;
+      await dir.refresh();
+      expect(calls).toHaveLength(1);
+    });
+
+    it("starts from the snapshot when the stored list is short or unreadable", async () => {
+      stubFetch(() => Response.json(quorumList(listed)));
+      const short = new EvonodeDirectory("testnet", () => HOUR, memory(saved(HOUR, 9)));
+      expect(short.listSource).toBe("bootstrap");
+
+      const broken = {
+        load: () => {
+          throw new Error("disk");
+        },
+        save: () => {
+          throw new Error("disk");
+        },
+      };
+      const dir = new EvonodeDirectory("testnet", () => HOUR, broken);
+      expect(dir.listSource).toBe("bootstrap");
+      await dir.refresh();
+      expect(dir.listSource).toBe("quorums");
+    });
+  });
 });
 
 describe("ChainClient with evonodes", () => {
@@ -180,6 +250,21 @@ describe("ChainClient with evonodes", () => {
     const statuses = await new ChainClient(specs).survey();
     expect(calls.some((u) => u.includes("seed-1"))).toBe(true);
     expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(true);
+  });
+
+  it("asks other evonodes, alongside the seeds, when the first sample is dead", async () => {
+    const asked: string[] = [];
+    network({
+      evonode: (_method, url) => {
+        asked.push(new URL(url).host);
+        return asked.length <= 3 ? new Response("down", { status: 503 }) : grpcOk(varintField(1, 1000));
+      },
+    });
+    const statuses = await new ChainClient(specs).survey();
+    expect(new Set(asked).size).toBe(6);
+    const evonodes = statuses.filter((s) => /^dapi:\d/.test(s.name));
+    expect(evonodes.map((s) => s.ok)).toEqual([false, false, false, true, true, true]);
+    expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(false);
   });
 
   it("does not let one evonode's wild height make insight look stale", async () => {

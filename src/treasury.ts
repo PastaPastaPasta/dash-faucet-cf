@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import DashTx from "dashtx";
 import { AllProvidersFailedError, ChainClient, ProviderStatus, Utxo, UtxoSnapshot } from "./chain";
+import type { EvonodeStore } from "./chain/evonodes";
 import {
   COIN,
   Env,
@@ -454,8 +455,38 @@ export class Treasury extends DurableObject<Env> {
   ) {
     super(ctx, env);
     this.config = config;
-    this.chain = new ChainClient(this.config.providers);
     this.migrate();
+    this.chain = new ChainClient(this.config.providers, this.evonodeStore());
+  }
+
+  private evonodeStore(): EvonodeStore {
+    const sql = this.ctx.storage.sql;
+    const network = this.config.network;
+    return {
+      load: () => {
+        const row = sql
+          .exec<{ origins: string; source: string; fetched_at: number }>(
+            `SELECT origins, source, fetched_at FROM evonode_list WHERE network = ?`,
+            network,
+          )
+          .toArray()[0];
+        if (!row) return null;
+        return {
+          origins: JSON.parse(row.origins) as string[],
+          source: row.source,
+          fetchedAt: row.fetched_at,
+        };
+      },
+      save: ({ origins, source, fetchedAt }) => {
+        sql.exec(
+          `INSERT OR REPLACE INTO evonode_list (network, origins, source, fetched_at) VALUES (?, ?, ?, ?)`,
+          network,
+          JSON.stringify(origins),
+          source,
+          fetchedAt,
+        );
+      },
+    };
   }
 
   private migrate(): void {
@@ -576,6 +607,14 @@ export class Treasury extends DurableObject<Env> {
         utxos      TEXT    NOT NULL,
         source     TEXT    NOT NULL,
         tip_height INTEGER NOT NULL,
+        fetched_at INTEGER NOT NULL
+      );
+      -- The last evonode list discovery found, so a cold start does not fall
+      -- back on the list compiled into the Worker.
+      CREATE TABLE IF NOT EXISTS evonode_list (
+        network    TEXT    PRIMARY KEY,
+        origins    TEXT    NOT NULL,
+        source     TEXT    NOT NULL,
         fetched_at INTEGER NOT NULL
       );
     `);
