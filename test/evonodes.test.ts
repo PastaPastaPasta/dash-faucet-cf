@@ -184,10 +184,12 @@ describe("EvonodeDirectory", () => {
       expect(calls).toHaveLength(1);
     });
 
-    it("starts from the snapshot when the stored list is short or unreadable", async () => {
+    it("starts from the snapshot when the stored list is short, over 30 days old or unreadable", async () => {
       stubFetch(() => Response.json(quorumList(listed)));
       const short = new EvonodeDirectory("testnet", () => HOUR, memory(saved(HOUR, 9)));
       expect(short.listSource).toBe("bootstrap");
+      const old = new EvonodeDirectory("testnet", () => 31 * 24 * HOUR, memory(saved(0)));
+      expect(old.listSource).toBe("bootstrap");
 
       const broken = {
         load: () => {
@@ -252,18 +254,20 @@ describe("ChainClient with evonodes", () => {
     expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(true);
   });
 
-  it("asks other evonodes, alongside the seeds, when the first sample is dead", async () => {
+  it("asks the seeds, then two other evonodes, when the first sample is dead", async () => {
     const asked: string[] = [];
-    network({
+    const calls = network({
       evonode: (_method, url) => {
         asked.push(new URL(url).host);
         return asked.length <= 3 ? new Response("down", { status: 503 }) : grpcOk(varintField(1, 1000));
       },
     });
     const statuses = await new ChainClient(specs).survey();
-    expect(new Set(asked).size).toBe(6);
+    expect(new Set(asked).size).toBe(5);
+    const dapiCalls = calls.filter((u) => u.includes(":1443"));
+    expect(dapiCalls.findIndex((u) => u.includes("seed-1"))).toBe(3);
     const evonodes = statuses.filter((s) => /^dapi:\d/.test(s.name));
-    expect(evonodes.map((s) => s.ok)).toEqual([false, false, false, true, true, true]);
+    expect(evonodes.map((s) => s.ok)).toEqual([false, false, false, true, true]);
     expect(statuses.find((s) => s.name === "dapi:seed-1")?.ok).toBe(false);
   });
 

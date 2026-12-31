@@ -9,8 +9,8 @@
  * 1. the quorum service's `/masternodes` (every masternode with its
  *    `platform_https` address, status and a version check),
  * 2. Platform Explorer's active validator list (independently operated),
- * 3. a snapshot compiled in below, for a faucet that has never read either
- *    list. Stale entries cost one failed connection each before they are
+ * 3. a snapshot compiled in below, for a faucet that has not read either list
+ *    in the last 30 days. Stale entries cost one failed connection each before they are
  *    benched.
  *
  * The last list found is kept in an `EvonodeStore` (the Treasury's SQLite), so
@@ -27,6 +27,8 @@ const REFRESH_MS = 60 * 60_000;
 const RETRY_MS = 5 * 60_000;
 /** A node that failed a call is skipped for this long. */
 const BENCH_MS = 10 * 60_000;
+/** Past this, a stored list is no better than the snapshot, which a deploy can renew. */
+const STORED_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const DISCOVERY_TIMEOUT_MS = 4000;
 /** Fewer than this from a source is a broken or hostile list, not a network. */
 const MIN_LISTED = 10;
@@ -175,6 +177,7 @@ export class EvonodeDirectory {
     try {
       const stored = this.store?.load();
       if (!stored || stored.origins.length < MIN_LISTED) return;
+      if (this.now() - stored.fetchedAt > STORED_MAX_AGE_MS) return;
       this.nodes = stored.origins;
       this.source = stored.source;
       this.nextRefresh = Math.min(stored.fetchedAt, this.now()) + REFRESH_MS;

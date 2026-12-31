@@ -36,6 +36,12 @@ const CHAINLOCK_TIMEOUT_MS = 10_000;
 const MAX_LAG_BLOCKS = 10;
 /** Evonodes asked per operation, drawn at random from the directory. */
 const EVONODE_SAMPLE = 3;
+/**
+ * Evonodes asked when the whole first sample is dead. A black-holed connect may
+ * outlive its deadline, and a Worker has six connection slots, so 3 + 2 leaves
+ * one for the UTXO read that follows.
+ */
+const EVONODE_RESAMPLE = 2;
 
 export interface ProviderStatus {
   name: string;
@@ -130,13 +136,13 @@ export class ChainClient {
 
   /** The fixed primaries plus a fresh random sample of evonodes. */
   private async active(): Promise<ChainProvider[]> {
-    return [...this.primary, ...this.sampleEvonodes()];
+    return [...this.primary, ...this.sampleEvonodes(EVONODE_SAMPLE)];
   }
 
-  private sampleEvonodes(): ChainProvider[] {
+  private sampleEvonodes(count: number): ChainProvider[] {
     if (!this.evonodes) return [];
     const { directory, transport, providers } = this.evonodes;
-    return directory.sample(EVONODE_SAMPLE).map((origin) => {
+    return directory.sample(count).map((origin) => {
       let provider = providers.get(origin);
       if (!provider) {
         provider = new DapiProvider(origin, transport);
@@ -220,8 +226,9 @@ export class ChainClient {
 
   /**
    * Heights from the active providers, in parallel. When no DAPI source among
-   * them answered, a second sample of evonodes is asked, and the fallbacks
-   * alongside it so that a dead one adds no further wait. Never throws.
+   * them answered, the fallbacks and a second sample of evonodes are asked
+   * together, the fallbacks first so that they get the free connection slots.
+   * Never throws.
    * `providers` is index-aligned with `statuses`.
    */
   private async surveyWith(
@@ -232,8 +239,8 @@ export class ChainClient {
     const dapiAnswered = providers.some((p, i) => ChainClient.isDapi(p) && statuses[i].ok);
     if (dapiAnswered) return { providers, statuses };
     const second = [
-      ...this.sampleEvonodes().filter((p) => !providers.includes(p)),
       ...this.fallback,
+      ...this.sampleEvonodes(EVONODE_RESAMPLE).filter((p) => !providers.includes(p)),
     ];
     return {
       providers: [...providers, ...second],
