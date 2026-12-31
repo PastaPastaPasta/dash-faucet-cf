@@ -1,7 +1,7 @@
 import { ProviderSpec } from "../config";
 import { describeError } from "../errors";
 import { DapiProvider } from "./dapi";
-import { EvonodeDirectory } from "./evonodes";
+import { EvonodeDirectory, EvonodeStore } from "./evonodes";
 import { socketFetch } from "./socket";
 import { DashRpcProvider } from "./dashrpc";
 import { HyphenProvider } from "./hyphen";
@@ -36,6 +36,12 @@ const CHAINLOCK_TIMEOUT_MS = 10_000;
 const MAX_LAG_BLOCKS = 10;
 /** Evonodes asked per operation, drawn at random from the directory. */
 const EVONODE_SAMPLE = 3;
+/**
+ * Evonodes asked when the whole first sample is dead. A black-holed connect may
+ * outlive its deadline, and a Worker has six connection slots: 3 + 1, and the
+ * list refresh `sample` may start, leave one for the UTXO read that follows.
+ */
+const EVONODE_RESAMPLE = 1;
 
 export interface ProviderStatus {
   name: string;
@@ -110,11 +116,11 @@ export class ChainClient {
     providers: Map<string, DapiProvider>;
   };
 
-  constructor(specs: ProviderSpec[]) {
+  constructor(specs: ProviderSpec[], evonodeStore?: EvonodeStore) {
     for (const spec of specs) {
       if (spec.kind === "evonodes") {
         this.evonodes = {
-          directory: new EvonodeDirectory(spec.network),
+          directory: new EvonodeDirectory(spec.network, Date.now, evonodeStore),
           transport: spec.transport === "fetch" ? (url, init) => fetch(url, init) : socketFetch,
           providers: new Map(),
         };
@@ -130,9 +136,14 @@ export class ChainClient {
 
   /** The fixed primaries plus a fresh random sample of evonodes. */
   private async active(): Promise<ChainProvider[]> {
-    if (!this.evonodes) return this.primary;
+    return [...this.primary, ...this.sampleEvonodes(EVONODE_SAMPLE)];
+  }
+
+  private sampleEvonodes(count: number, asked: ChainProvider[] = []): ChainProvider[] {
+    if (!this.evonodes) return [];
     const { directory, transport, providers } = this.evonodes;
-    const sampled = directory.sample(EVONODE_SAMPLE).map((origin) => {
+    const exclude = asked.flatMap((p) => (p instanceof DapiProvider ? [p.origin] : []));
+    return directory.sample(count, exclude).map((origin) => {
       let provider = providers.get(origin);
       if (!provider) {
         provider = new DapiProvider(origin, transport);
@@ -140,7 +151,6 @@ export class ChainClient {
       }
       return provider;
     });
-    return [...this.primary, ...sampled];
   }
 
   /** Bench an evonode that failed, so the next sample skips it for a while. */
@@ -216,9 +226,10 @@ export class ChainClient {
   }
 
   /**
-   * Heights from the active providers, in parallel, plus the fallbacks when
-   * no DAPI source among them answered. Never throws. `providers` is
-   * index-aligned with `statuses`.
+   * Heights from the active providers, in parallel. When no DAPI source among
+   * them answered, the fallbacks and one more evonode are asked together,
+   * the fallbacks first so that they get the free connection slots. Never
+   * throws. `providers` is index-aligned with `statuses`.
    */
   private async surveyWith(
     timedOut?: Set<ChainProvider>,
@@ -226,10 +237,14 @@ export class ChainClient {
     const providers = await this.active();
     const statuses = await this.heights(providers, timedOut);
     const dapiAnswered = providers.some((p, i) => ChainClient.isDapi(p) && statuses[i].ok);
-    if (dapiAnswered || this.fallback.length === 0) return { providers, statuses };
+    if (dapiAnswered) return { providers, statuses };
+    const second = [
+      ...this.fallback,
+      ...this.sampleEvonodes(EVONODE_RESAMPLE, providers),
+    ];
     return {
-      providers: [...providers, ...this.fallback],
-      statuses: [...statuses, ...(await this.heights(this.fallback, timedOut))],
+      providers: [...providers, ...second],
+      statuses: [...statuses, ...(await this.heights(second, timedOut))],
     };
   }
 

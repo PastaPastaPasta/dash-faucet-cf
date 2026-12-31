@@ -1,6 +1,7 @@
 import DashTx from "dashtx";
 import { env, runInDurableObject } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Treasury } from "../../src/treasury";
 import { FakeChain, parseTx } from "./fakechain";
 import { FAUCET_SCRIPT_TESTNET, RECIPIENT } from "../fixtures";
 
@@ -34,7 +35,53 @@ beforeEach(() => {
   chain.txLookupDown = false;
   chain.insightDown = false;
   chain.insightBlips = 0;
+  chain.evonodes = null;
   chain.install();
+});
+
+describe("evonodes across a cold start", () => {
+  // Addresses the compiled-in snapshot does not hold.
+  const listed = Array.from({ length: 12 }, (_, i) => `1.0.0.${i + 1}:1443`);
+  const asked = (snap: { providers: { name: string }[] }) =>
+    snap.providers.map((p) => p.name).filter((name) => /^dapi:\d/.test(name));
+  const isListed = (name: string) => listed.includes(`${name.replace("dapi:", "")}:1443`);
+  const stored = (t: ReturnType<typeof treasury>) =>
+    runInDurableObject(t, (_i, state) =>
+      state.storage.sql.exec<{ source: string }>(`SELECT source FROM evonode_list`).toArray(),
+    );
+
+  /** A new instance on the same storage: what a request after an eviction gets. */
+  const coldStart = <T>(t: ReturnType<typeof treasury>, use: (fresh: Treasury) => Promise<T>) =>
+    runInDurableObject(t, (_i, state) => use(new Treasury(state, env)));
+
+  it("keeps using the discovered evonodes with every list source down", async () => {
+    const t = treasury();
+    chain.evonodes = listed;
+    await t.snapshot();
+    await vi.waitFor(async () => expect(await stored(t)).toEqual([{ source: "quorums" }]));
+
+    chain.evonodes = null;
+    // Due for a refresh, so the cold start asks the sources and finds them down.
+    await runInDurableObject(t, (_i, state) =>
+      void state.storage.sql.exec(`UPDATE evonode_list SET fetched_at = fetched_at - 7200000`),
+    );
+    await coldStart(t, async (fresh) => {
+      const names = asked(await fresh.snapshot());
+      expect(names).toHaveLength(3);
+      expect(names.every(isListed)).toBe(true);
+      expect((await fresh.payout(recipient(40))).ok).toBe(true);
+    });
+  });
+
+  it("falls back to the compiled-in snapshot when no list was ever found", async () => {
+    const t = treasury();
+    await t.snapshot();
+    const snap = await coldStart(t, (fresh) => fresh.snapshot());
+    expect(asked(snap)).toHaveLength(3);
+    expect(asked(snap).some(isListed)).toBe(false);
+    expect(snap.providers.every((p) => p.ok)).toBe(true);
+    expect(await stored(t)).toEqual([]);
+  });
 });
 
 describe("an insight outage", () => {

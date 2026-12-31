@@ -9,12 +9,13 @@
  * 1. the quorum service's `/masternodes` (every masternode with its
  *    `platform_https` address, status and a version check),
  * 2. Platform Explorer's active validator list (independently operated),
- * 3. a snapshot compiled in below, so a cold isolate with both lists down
- *    still has nodes to try. Stale entries cost one failed connection each
- *    before they are benched.
+ * 3. a snapshot compiled in below, for a faucet that has not read either list
+ *    in the last 30 days. Stale entries cost one failed connection each before they are
+ *    benched.
  *
- * The directory is per isolate and in memory: refreshing it is one small GET,
- * and a lost list is rebuilt on the next request.
+ * The last list found is kept in an `EvonodeStore` (the Treasury's SQLite), so
+ * a cold isolate starts from it rather than from the snapshot. That matters
+ * because an idle Durable Object is evicted between most requests.
  */
 import type { NetworkName } from "../config";
 import { describeError } from "../errors";
@@ -26,6 +27,8 @@ const REFRESH_MS = 60 * 60_000;
 const RETRY_MS = 5 * 60_000;
 /** A node that failed a call is skipped for this long. */
 const BENCH_MS = 10 * 60_000;
+/** Past this, a stored list is no better than the snapshot, which a deploy can renew. */
+const STORED_MAX_AGE_MS = 30 * 24 * 60 * 60_000;
 const DISCOVERY_TIMEOUT_MS = 4000;
 /** Fewer than this from a source is a broken or hostile list, not a network. */
 const MIN_LISTED = 10;
@@ -78,6 +81,19 @@ export const BOOTSTRAP: Record<NetworkName, string[]> = {
     "95.111.232.18:443",
   ],
 };
+
+/** A discovered list, as it is kept between isolates. */
+export interface StoredEvonodes {
+  origins: string[];
+  source: string;
+  fetchedAt: number;
+}
+
+/** Keeps the last discovered list. Either call may throw; neither is relied on. */
+export interface EvonodeStore {
+  load(): StoredEvonodes | null;
+  save(list: StoredEvonodes): void;
+}
 
 const IPV4_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/;
 
@@ -150,8 +166,24 @@ export class EvonodeDirectory {
   constructor(
     private readonly network: NetworkName,
     private readonly now: () => number = Date.now,
+    private readonly store?: EvonodeStore,
   ) {
     this.nodes = origins(BOOTSTRAP[network]);
+    this.restore();
+  }
+
+  /** Start from the last discovered list, due for a refresh once it is an hour old. */
+  private restore(): void {
+    try {
+      const stored = this.store?.load();
+      if (!stored || stored.origins.length < MIN_LISTED) return;
+      if (this.now() - stored.fetchedAt > STORED_MAX_AGE_MS) return;
+      this.nodes = stored.origins;
+      this.source = stored.source;
+      this.nextRefresh = Math.min(stored.fetchedAt, this.now()) + REFRESH_MS;
+    } catch (err) {
+      console.warn(`cannot load the stored evonode list: ${describeError(err)}`);
+    }
   }
 
   /** Where the current list came from: `quorums`, `explorer` or `bootstrap`. */
@@ -160,19 +192,21 @@ export class EvonodeDirectory {
   }
 
   /**
-   * Up to `n` distinct evonode origins, at random, skipping benched ones.
+   * Up to `n` distinct evonode origins, at random, skipping benched ones and
+   * never returning one in `exclude`.
    *
    * Never waits for discovery: callers hold the Treasury lock, and an idle
    * Durable Object is evicted often enough that waiting would put a discovery
-   * round on most payouts. The current list (the snapshot, on a cold isolate)
+   * round on most payouts. The current list (the stored one, on a cold isolate)
    * is served while a refresh runs in the background.
    */
-  sample(n: number): string[] {
+  sample(n: number, exclude: string[] = []): string[] {
     void this.refresh();
     const now = this.now();
-    const live = this.nodes.filter((o) => (this.benched.get(o) ?? 0) <= now);
+    const nodes = this.nodes.filter((o) => !exclude.includes(o));
+    const live = nodes.filter((o) => (this.benched.get(o) ?? 0) <= now);
     // With everything benched, try anyway rather than report no DAPI at all.
-    const pool = live.length > 0 ? live : [...this.nodes];
+    const pool = live.length > 0 ? live : nodes;
     for (let i = pool.length - 1; i > 0; i--) {
       const j = Math.floor(Math.random() * (i + 1));
       [pool[i], pool[j]] = [pool[j], pool[i]];
@@ -212,12 +246,22 @@ export class EvonodeDirectory {
         if (found.length < MIN_LISTED) throw new Error(`only ${found.length} usable evonodes`);
         this.nodes = found;
         this.source = name;
-        this.nextRefresh = this.now() + REFRESH_MS;
+        const fetchedAt = this.now();
+        this.nextRefresh = fetchedAt + REFRESH_MS;
+        this.persist({ origins: found, source: name, fetchedAt });
         return;
       } catch (err) {
         console.warn(`evonode discovery via ${name} failed: ${describeError(err)}`);
       }
     }
     this.nextRefresh = this.now() + RETRY_MS;
+  }
+
+  private persist(list: StoredEvonodes): void {
+    try {
+      this.store?.save(list);
+    } catch (err) {
+      console.warn(`cannot store the evonode list: ${describeError(err)}`);
+    }
   }
 }

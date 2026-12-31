@@ -69,15 +69,18 @@ grpc-web call as one HTTP/1.1 request over such a socket (ported from
 dash-platform-workers, which runs rs-sdk the same way).
 
 Which evonodes: `src/chain/evonodes.ts` reads the quorum service's
-`/masternodes` (enabled, version-checked, `platform_https`), falls back to
-Platform Explorer's active validators, and failing both uses a snapshot compiled
-into the Worker. The list is refreshed hourly per isolate. Each operation asks 3
-evonodes drawn at random, and one that fails is benched for 10 minutes. The DCG
-`seed-N` gateways are asked only when none of the sampled evonodes answered (or,
-for a broadcast, none accepted), so the faucet does not depend on them.
-Discovery never blocks a request: a cold isolate serves the snapshot while the
-lists refresh in the background, and a source listing fewer than 10 usable
-nodes is ignored.
+`/masternodes` (enabled, version-checked, `platform_https`) and falls back to
+Platform Explorer's active validators. The list is refreshed hourly and the last
+one found is kept in the Durable Object's SQLite (`evonode_list`), so a cold
+start uses it even with both sources down. The snapshot compiled into the Worker
+serves only a faucet that has not found a list in the last 30 days. Each
+operation asks 3 evonodes drawn at random, and one that fails is benched for 10
+minutes. When none of the 3 answers a height check, another is asked along with
+the DCG `seed-N` gateways (which only testnet has). It is only 1 so that, if the
+connects hang, one of the Worker's six connection slots stays free for the UTXO
+read. Other lookups, and a broadcast no configured relay accepted, go straight
+to the gateways. Discovery never blocks a request: it runs in the background,
+and a source listing fewer than 10 usable nodes is ignored.
 
 Evonodes are arbitrary third parties, so none of them is ever the authority for
 a decision about money:
